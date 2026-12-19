@@ -1,3 +1,11 @@
+## [1.11.1](https://github.com/sonn-audio/sonn-client/compare/v1.11.0...v1.11.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* **source:** a line-in that lists every rate is recorded at 48 kHz, not at its highest ([5f4bf88](https://github.com/sonn-audio/sonn-client/commit/5f4bf883b695da88a6bd981d35ba11992f3666f0))
+* **source:** a line-in whose card delivers 24-bit samples is recorded instead of refused ([0616099](https://github.com/sonn-audio/sonn-client/commit/0616099fb6c10d6fd6fddfcf75ee6b1ea42390aa))
+
 # [1.11.0](https://github.com/sonn-audio/sonn-client/compare/v1.10.0...v1.11.0) (2026-12-19)
 
 
