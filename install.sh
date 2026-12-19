@@ -88,6 +88,40 @@ install -m 0755 "${TMP}/${BIN_NAME}" "${BIN_DIR}/.${BIN_NAME}.new"
 mv -f "${BIN_DIR}/.${BIN_NAME}.new" "${BIN_DIR}/${BIN_NAME}"
 echo "Installed ${BIN_DIR}/${BIN_NAME} (${VERSION})"
 
+# The binary links against ALSA's library, and a minimal image (DietPi, a container, a server
+# install) does not carry it: the client then cannot even start to say so. Checked before the first
+# run, and installed where there is a package manager this script knows.
+has_alsa() {
+  if command -v ldconfig >/dev/null 2>&1 && ldconfig -p 2>/dev/null | grep -q 'libasound\.so\.2'; then
+    return 0
+  fi
+  local lib
+  for lib in /usr/lib/libasound.so.2 /usr/lib/*/libasound.so.2 /lib/*/libasound.so.2; do
+    [ -e "$lib" ] && return 0
+  done
+  return 1
+}
+
+if ! has_alsa; then
+  echo "Installing the ALSA library (libasound2)..."
+  if command -v apt-get >/dev/null 2>&1; then
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -qq || true
+    # Newer Debian and Ubuntu name the package libasound2t64; older ones libasound2.
+    apt-get install -y -qq libasound2t64 >/dev/null 2>&1 || apt-get install -y -qq libasound2 >/dev/null ||
+      die "could not install libasound2; install it and run this again"
+  elif command -v dnf >/dev/null 2>&1; then
+    dnf install -y -q alsa-lib || die "could not install alsa-lib; install it and run this again"
+  elif command -v pacman >/dev/null 2>&1; then
+    pacman -S --noconfirm --needed alsa-lib >/dev/null || die "could not install alsa-lib; install it and run this again"
+  elif command -v apk >/dev/null 2>&1; then
+    die "this is a musl system (Alpine); the release builds need glibc and will not run here"
+  else
+    die "the ALSA library (libasound.so.2) is missing; install it with your package manager and run this again"
+  fi
+  has_alsa || die "the ALSA library (libasound.so.2) is still missing after installing it"
+fi
+
 "${BIN_DIR}/${BIN_NAME}" install
 
 cat <<'EOF'
