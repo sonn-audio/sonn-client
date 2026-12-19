@@ -146,46 +146,53 @@ struct InputFormat {
 /// everything downstream runs at 48 and resampling a line input buys nothing. Stereo unless the
 /// device is mono.
 fn best_input_format(device: &cpal::Device) -> InputFormat {
+    let Ok(configs) = device.supported_input_configs() else {
+        return pick_input_format(std::iter::empty());
+    };
+    pick_input_format(configs.map(|config| {
+        let depth = match config.sample_format() {
+            cpal::SampleFormat::I16 | cpal::SampleFormat::U16 => 16,
+            // 32-bit converters are 24-bit converters in a wider frame; sending 32 would be four
+            // bytes to carry three bytes of signal.
+            _ => 24,
+        };
+        (
+            depth,
+            config.channels(),
+            config.min_sample_rate(),
+            config.max_sample_rate(),
+        )
+    }))
+}
+
+/// The choice itself, over `(bit depth, channels, lowest rate, highest rate)` per offer.
+///
+/// A device may list every rate as an offer of its own, a converter that runs up to 768 kHz
+/// included. So the rate is not "the highest": it is 48 kHz, and where a device cannot do that,
+/// the rate it has that is nearest to it.
+fn pick_input_format(offers: impl Iterator<Item = (u8, u16, u32, u32)>) -> InputFormat {
     let mut best = InputFormat {
         sample_rate: DEFAULT_SAMPLE_RATE,
         bit_depth: DEFAULT_BIT_DEPTH,
         channels: DEFAULT_CHANNELS,
     };
-    let Ok(configs) = device.supported_input_configs() else {
-        return best;
-    };
-    let mut depth = 0;
-    let mut channels = 0;
-    let mut rate = 0;
-    for config in configs {
-        let candidate = match config.sample_format() {
-            cpal::SampleFormat::I16 | cpal::SampleFormat::U16 => 16,
-            cpal::SampleFormat::I24 | cpal::SampleFormat::U24 => 24,
-            // 32-bit converters are 24-bit converters in a wider frame; sending 32 would be four
-            // bytes to carry three bytes of signal.
-            _ => 24,
-        };
-        let fits_48k = config.min_sample_rate() <= DEFAULT_SAMPLE_RATE
-            && DEFAULT_SAMPLE_RATE <= config.max_sample_rate();
-        let candidate_rate = if fits_48k {
-            DEFAULT_SAMPLE_RATE
-        } else {
-            config.max_sample_rate()
-        };
-        let candidate_channels = u8::try_from(config.channels()).unwrap_or(DEFAULT_CHANNELS);
-        if (
-            candidate,
-            candidate_channels.min(DEFAULT_CHANNELS),
-            candidate_rate,
-        ) > (depth, channels.min(DEFAULT_CHANNELS), rate)
-        {
-            depth = candidate;
-            channels = candidate_channels;
-            rate = candidate_rate;
+    let mut best_key = None;
+    for (depth, channels, min_rate, max_rate) in offers {
+        let rate = DEFAULT_SAMPLE_RATE.clamp(min_rate, max_rate.max(min_rate));
+        let channels = u8::try_from(channels)
+            .unwrap_or(DEFAULT_CHANNELS)
+            .clamp(1, DEFAULT_CHANNELS);
+        let key = (
+            depth,
+            channels,
+            std::cmp::Reverse(rate.abs_diff(DEFAULT_SAMPLE_RATE)),
+        );
+        if best_key.is_none_or(|best_key| key > best_key) {
+            best_key = Some(key);
             best = InputFormat {
-                sample_rate: candidate_rate,
-                bit_depth: candidate,
-                channels: candidate_channels.clamp(1, DEFAULT_CHANNELS),
+                sample_rate: rate,
+                bit_depth: depth,
+                channels,
             };
         }
     }
@@ -352,6 +359,43 @@ fn signal_name(signal: SourceSignal) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_device_that_lists_every_rate_is_recorded_at_48k() {
+        // A HAT converter as ALSA shows it: one offer per rate, up to 768 kHz, at two depths.
+        let rates = [8_000, 44_100, 48_000, 96_000, 192_000, 768_000];
+        let offers = rates.iter().flat_map(|&rate| {
+            [
+                (16, 2, rate, rate),
+                (24, 2, rate, rate),
+                (24, 8, rate, rate),
+            ]
+        });
+        let picked = pick_input_format(offers);
+        assert_eq!(
+            (picked.sample_rate, picked.bit_depth, picked.channels),
+            (48_000, 24, 2)
+        );
+    }
+
+    #[test]
+    fn a_device_without_48k_gets_the_rate_nearest_to_it() {
+        let picked =
+            pick_input_format([(16, 2, 44_100, 44_100), (16, 2, 192_000, 192_000)].into_iter());
+        assert_eq!(picked.sample_rate, 44_100);
+        // A range that holds 48 kHz is taken at 48 kHz.
+        let picked = pick_input_format([(16, 1, 8_000, 96_000)].into_iter());
+        assert_eq!((picked.sample_rate, picked.channels), (48_000, 1));
+    }
+
+    #[test]
+    fn a_device_that_says_nothing_gets_the_defaults() {
+        let picked = pick_input_format(std::iter::empty());
+        assert_eq!(
+            (picked.sample_rate, picked.bit_depth, picked.channels),
+            (DEFAULT_SAMPLE_RATE, DEFAULT_BIT_DEPTH, DEFAULT_CHANNELS)
+        );
+    }
 
     fn policy(hold_ms: u64) -> SignalPolicy {
         SignalPolicy::new(SignalSettings {
