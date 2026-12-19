@@ -67,12 +67,14 @@ pub fn supported_codecs() -> Vec<String> {
 ///
 /// Fails only where the device cannot do what was asked -- a named card that is not there. A missing
 /// mixer or an unusable hook is reported and stepped over, because software volume still plays.
+///
+/// Returned with the id the server will see this player connect under: its public key.
 pub fn build(
     desired: &DesiredPlayer,
     name: String,
     fallback_hook: Option<&str>,
     settings: &LiveSettings,
-) -> Result<Player> {
+) -> Result<(Player, String)> {
     let mut config = PlayerConfig::new(desired.client_id.clone(), name);
 
     if let Some(id) = desired
@@ -123,7 +125,11 @@ pub fn build(
         config.mixer = open_mixer(desired.output.as_deref(), control, mixer_scale(desired));
     }
 
-    Ok(Player::new(config))
+    // Last, so a card that is not there is reported as that and not as a key problem.
+    let keys = crate::sendspin_keys::for_client(&desired.client_id)?;
+    config.encryption = Some(keys.settings);
+
+    Ok((Player::new(config), keys.sendspin_id))
 }
 
 /// The card's own volume control, where one is wanted and there is one.
@@ -294,6 +300,8 @@ fn report(from: &PlayerStatus, to: &PlayerHandle) {
         None => to.set_state_ok(state_name(from.connection)),
     }
     to.set_volume(from.volume, from.muted);
+    // The server may set the delay over Sendspin as well; what is reported is what is in effect.
+    to.set_static_delay(from.output_delay_ms);
     match &from.format {
         Some(format) => to.set_format(
             codec_name(format.codec),

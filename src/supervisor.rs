@@ -226,7 +226,10 @@ async fn reconcile_players(
             &settings,
         );
         let session = match built {
-            Ok(session) => session,
+            Ok((session, sendspin_id)) => {
+                status.set_sendspin_id(sendspin_id);
+                session
+            }
             Err(err) => {
                 warn!(client_id = %player.client_id, "cannot start player: {:#}", err);
                 status.set_error(format!("{:#}", err));
@@ -402,7 +405,10 @@ async fn reconcile_sources(
 
         let built = source::build(desired_source, name);
         let session = match built {
-            Ok(session) => session,
+            Ok((session, sendspin_id)) => {
+                status.set_sendspin_id(sendspin_id);
+                session
+            }
             Err(err) => {
                 warn!(client_id = %desired_source.client_id, "cannot start source: {:#}", err);
                 status.set_error(format!("{:#}", err));

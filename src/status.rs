@@ -30,6 +30,7 @@ struct PlayerSnapshot {
     volume: u8,
     muted: bool,
     static_delay_ms: u16,
+    sendspin_id: Option<String>,
     clock_rtt_ms: Option<f64>,
     clock_quality: Option<String>,
     last_error: Option<String>,
@@ -47,6 +48,7 @@ impl PlayerSnapshot {
             volume,
             muted,
             static_delay_ms,
+            sendspin_id: None,
             clock_rtt_ms: None,
             clock_quality: None,
             last_error: None,
@@ -64,6 +66,7 @@ struct SourceSnapshot {
     channels: Option<u16>,
     level: Option<f32>,
     signal: Option<String>,
+    sendspin_id: Option<String>,
     clock_rtt_ms: Option<f64>,
     last_error: Option<String>,
 }
@@ -79,6 +82,7 @@ impl SourceSnapshot {
             channels: None,
             level: None,
             signal: None,
+            sendspin_id: None,
             clock_rtt_ms: None,
             last_error: None,
         }
@@ -145,6 +149,7 @@ impl Registry {
                 channels: snapshot.channels,
                 level: snapshot.level,
                 signal: snapshot.signal.clone(),
+                sendspin_id: snapshot.sendspin_id.clone(),
                 clock_rtt_ms: snapshot.clock_rtt_ms,
                 last_error: snapshot.last_error.clone(),
             })
@@ -270,6 +275,7 @@ impl Registry {
                 volume: snapshot.volume,
                 muted: snapshot.muted,
                 static_delay_ms: snapshot.static_delay_ms,
+                sendspin_id: snapshot.sendspin_id.clone(),
                 clock_rtt_ms: snapshot.clock_rtt_ms,
                 clock_quality: snapshot.clock_quality.clone(),
                 last_error: snapshot.last_error.clone(),
@@ -373,6 +379,11 @@ impl PlayerHandle {
     pub fn set_static_delay(&self, delay_ms: u16) {
         self.update(|snapshot| snapshot.static_delay_ms = delay_ms);
     }
+
+    /// The id the server sees this player connect under.
+    pub fn set_sendspin_id(&self, id: String) {
+        self.update(|snapshot| snapshot.sendspin_id = Some(id));
+    }
 }
 
 /// Writer for one source's row in the registry.
@@ -413,6 +424,11 @@ impl SourceHandle {
             snapshot.bit_depth = Some(bit_depth);
             snapshot.channels = Some(channels);
         });
+    }
+
+    /// The id the server sees this source connect under.
+    pub fn set_sendspin_id(&self, id: String) {
+        self.update(|snapshot| snapshot.sendspin_id = Some(id));
     }
 
     pub fn set_signal(&self, level: f32, signal: &str) {

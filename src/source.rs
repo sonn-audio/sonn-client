@@ -72,8 +72,9 @@ impl SignalSettings {
     }
 }
 
-/// Build a source for one desired input.
-pub fn build(desired: &DesiredSource, name: String) -> Result<Source> {
+/// Build a source for one desired input, returned with the id the server will see it connect
+/// under: its public key.
+pub fn build(desired: &DesiredSource, name: String) -> Result<(Source, String)> {
     let mut config = SourceConfig::new(desired.client_id.clone(), name);
 
     let mut device = None;
@@ -121,11 +122,14 @@ pub fn build(desired: &DesiredSource, name: String) -> Result<Source> {
         config.bit_depth,
         config.channels
     );
-    // Only claimed because this client does watch the level. A source that advertises the feature
-    // and then never reports leaves the server waiting on a promise.
-    config.line_sense = true;
+    // Silent until the level says otherwise: this client watches its input, and a server may take
+    // `present` as its cue to start the stream.
+    config.signal = SourceSignal::Absent;
 
-    Ok(Source::new(config))
+    let keys = crate::sendspin_keys::for_client(&desired.client_id)?;
+    config.encryption = Some(keys.settings);
+
+    Ok((Source::new(config), keys.sendspin_id))
 }
 
 /// The best a capture device says it can do.
@@ -342,7 +346,6 @@ fn signal_name(signal: SourceSignal) -> &'static str {
     match signal {
         SourceSignal::Present => "present",
         SourceSignal::Absent => "absent",
-        SourceSignal::Unknown => "unknown",
     }
 }
 

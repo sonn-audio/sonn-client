@@ -201,9 +201,13 @@ pub struct SourceStatusReport {
     /// Normalized input level, so the server (and the user) can see the turntable is playing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub level: Option<f32>,
-    /// `unknown` | `present` | `absent`
+    /// `present` | `absent`
     #[serde(skip_serializing_if = "Option::is_none")]
     pub signal: Option<String>,
+    /// The `client_id` this source has on the Sendspin wire: its public key. `client_id` above
+    /// is the name the server configured it under.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sendspin_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clock_rtt_ms: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -240,6 +244,10 @@ pub struct PlayerStatusReport {
     pub volume: u8,
     pub muted: bool,
     pub static_delay_ms: u16,
+    /// The `client_id` this player has on the Sendspin wire: its public key. `client_id` above
+    /// is the name the server configured it under.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sendspin_id: Option<String>,
     /// Round-trip time of the last clock sync exchange, in ms. The one number that says whether
     /// this device can hold sync at all.
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -22,6 +22,7 @@ mod logbuf;
 mod models;
 mod pairing;
 mod player;
+mod sendspin_keys;
 mod server_api;
 mod source;
 mod status;
@@ -116,6 +117,7 @@ async fn run() -> Result<()> {
         config.device_id,
         config_path.display()
     );
+    sendspin_keys::init(&config_path);
     let identity = identity::collect();
     let hooks = Arc::new(hooks::HookRunner::new(
         config.device_id.clone(),

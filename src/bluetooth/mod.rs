@@ -112,6 +112,10 @@ pub struct BluetoothStatus {
     pub now_playing: Option<NowPlaying>,
     /// What has arrived over the air since the stream started.
     pub stream: Option<StreamReport>,
+    /// The `client_id` the phone's audio has on the Sendspin wire: its source's public key. Said
+    /// before a phone ever plays, so the server knows the connection when it comes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sendspin_id: Option<String>,
     pub last_error: Option<String>,
 }
 
@@ -656,9 +660,11 @@ fn start_source(config: &BluetoothConfig, sample_rate: u32, channels: u8) -> Res
     source_config.sample_rate = sample_rate;
     source_config.channels = channels;
     source_config.bit_depth = 16;
-    // A phone's audio is present exactly while it is streaming, which the transport already says;
-    // there is no silence to sense.
-    source_config.line_sense = false;
+    // A phone's audio is present exactly while it is streaming, which is while this source
+    // exists; there is no silence to sense.
+    source_config.signal = sendspin::protocol::messages::SourceSignal::Present;
+    let keys = crate::sendspin_keys::for_client(&config.client_id)?;
+    source_config.encryption = Some(keys.settings);
 
     let source = sendspin::source::Source::with_frames(source_config, pcm);
     let handle = tokio::spawn(async move {
@@ -690,6 +696,7 @@ async fn inspect(
         zone_id: Some(config.zone_id),
         name: Some(config.name.clone()),
         discoverable: adapter.discoverable().await.unwrap_or(false),
+        sendspin_id: crate::sendspin_keys::id_for(&config.client_id),
         ..Default::default()
     };
 
