@@ -196,9 +196,14 @@ the one thing only this end can know — whether there is actually audio on the 
 turntable remotely, so the device says "I hear something" and the server decides what that means.
 
 A device that is not a network device gets switched on through `control_hook`: the server sends
-`activate` when a zone selects the input, and the hook turns that into a MasterLink telegram, a relay,
+`start` when a zone selects the input, and the hook turns that into a MasterLink telegram, a relay,
 an IR blast. Without it the chain deadlocks — the input makes no audio until it is on, and nothing
 turns it on because nothing asked.
+
+The hook is called as `<hook> <command> [args]`: `start` and `stop` when a zone takes and leaves
+the input, `play`, `pause`, `next` and `previous` from the zone's transport, and `disc <n>` from a
+remote's disc keys. [`examples/ml-cmd`](examples/ml-cmd) is such a hook for a BeoSound 9000 on a
+MasterLink interface: one Python file, no broker, nothing to keep running.
 
 ## Beoremote One
 

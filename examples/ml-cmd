@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""Send one remote key to a MasterLink audio master (a BeoSound 9000) and exit.
+
+    ml-cmd play | pause | stop | next | previous | cd
+    ml-cmd start           switch the CD player on and have it play to the link
+    ml-cmd standby         switch it off (what "stop" means from sonn-client)
+    ml-cmd disc <1-6>      choose a disc
+    ml-cmd raw <hex>       any telegram, without checksum and without the closing 00
+
+No broker and nothing to keep running: it writes the telegram to the serial port and exits. As a sonn-client control hook it is called with start, stop, play, pause, next and previous;
+there "stop" means the zone has left this source, so the player is switched off.
+
+    ML_PORT     serial port of the MasterLink interface (default: the MDT USB adapter)
+    ML_SOURCE   source byte a key is sent for (default 0x8d, the CD player)
+    ML_STOP_KEY=1  make "stop" the stop key alone, leaving the player on
+    ML_LISTEN   seconds to print what the bus says afterwards, for checking a setup
+"""
+import os
+import select
+import sys
+import termios
+import time
+
+PORT = os.environ.get(
+    "ML_PORT", "/dev/serial/by-id/usb-1a86_USB_Single_Serial_576D098182-if00"
+)
+SOURCE = int(os.environ.get("ML_SOURCE", "0x8d"), 16)
+
+# Beo4 key codes.
+KEYS = {
+    "cd": 0x92,
+    "play": 0x35,
+    "pause": 0x36,
+    "stop": 0x36,
+    "next": 0x1E,
+    "previous": 0x1F,
+}
+
+# What a link room sends to start the CD player and ask for its sound, then to end it.
+SEQUENCES = {
+    "start": [
+        ("c103010b000000450d01028d0002010001000000030200", 0.3),
+        ("c103010b000000300002", 0.3),
+        ("c103010b000000080001", 0.0),
+    ],
+    # A link room does not switch the master off, it lets go of it; the player then parks its
+    # arm at the first disc and goes to standby by itself. The standby key is not taken from the
+    # link, and the standby command (c103010a000000100303010002) cuts it off where it stands.
+    "standby": [("c103010a000000110001", 0.0)],
+}
+
+CMSPAR = 0o10000000000  # stick parity: with PARODD the parity bit is 1 (mark), without it 0 (space)
+MARK, SPACE, ODD = "mark", "space", "odd"
+
+
+def key(code):
+    return "c103010a0000000d0201%02x%02x" % (SOURCE, code)
+
+
+def open_port(parity):
+    fd = os.open(PORT, os.O_RDWR | os.O_NOCTTY)
+    attrs = termios.tcgetattr(fd)
+    attrs[0] = 0  # iflag
+    attrs[1] = 0  # oflag
+    attrs[2] = termios.CS8 | termios.CREAD | termios.CLOCAL | termios.PARENB
+    if parity != ODD:
+        attrs[2] |= CMSPAR
+    if parity != SPACE:
+        attrs[2] |= termios.PARODD
+    attrs[3] = 0  # lflag
+    attrs[4] = attrs[5] = termios.B19200
+    attrs[6][termios.VMIN] = 0
+    attrs[6][termios.VTIME] = 0
+    termios.tcsetattr(fd, termios.TCSANOW, attrs)
+    return fd
+
+
+def write_part(parity, data):
+    """Write bytes that share one parity bit, on a port opened for just them.
+
+    The interface is a USB adapter: a parity change on an open port overtakes bytes it
+    still has to send, so each part gets its own open and close, and the time on the wire.
+    """
+    fd = open_port(parity)
+    try:
+        os.write(fd, data)
+        termios.tcdrain(fd)
+        time.sleep(len(data) * 11 / 19200 + 0.005)
+    finally:
+        os.close(fd)
+
+
+def send(hex_telegram):
+    body = bytes.fromhex(hex_telegram)
+    frame = body + bytes([sum(body) & 0xFF])
+    # MasterLink marks the first and the last byte of a telegram with the parity bit.
+    write_part(MARK, frame[:1])
+    write_part(SPACE, frame[1:])
+    write_part(MARK, b"\x00")
+
+
+def listen(seconds):
+    """Print whatever arrives, in hex. An answer means the telegram reached the bus."""
+    fd = open_port(ODD)
+    try:
+        end = time.time() + seconds
+        heard = b""
+        while time.time() < end:
+            ready, _, _ = select.select([fd], [], [], 0.2)
+            if ready:
+                heard += os.read(fd, 256)
+    finally:
+        os.close(fd)
+    print("heard %d bytes: %s" % (len(heard), heard.hex() or "-"))
+
+
+def main(argv):
+    if len(argv) < 2 or argv[1] in ("-h", "--help"):
+        print(__doc__.strip())
+        return 0 if len(argv) > 1 else 2
+    name = argv[1].lower()
+    name = {"activate": "start", "deactivate": "standby", "end": "standby"}.get(name, name)
+    if name == "stop" and os.environ.get("ML_STOP_KEY") != "1":
+        name = "standby"
+    if name == "disc" and len(argv) > 2 and argv[2] in list("123456"):
+        # A digit as a forwarded key for the audio product picks the disc outright; as a plain
+        # Beo4 key the player ignores it, with or without SELECT in front.
+        telegrams = [("c103010a00000020050200010000%02x" % int(argv[2]), 0.0)]
+    elif name == "raw" and len(argv) > 2:
+        telegrams = [(argv[2], 0.0)]
+    elif name in SEQUENCES:
+        telegrams = SEQUENCES[name]
+    elif name in KEYS:
+        telegrams = [(key(KEYS[name]), 0.0)]
+    else:
+        print("ml-cmd: unknown command %r" % argv[1], file=sys.stderr)
+        return 2
+
+    try:
+        for telegram, pause in telegrams:
+            send(telegram)
+            time.sleep(pause)
+        if os.environ.get("ML_LISTEN"):
+            listen(float(os.environ["ML_LISTEN"]))
+    except OSError as error:
+        print("ml-cmd: %s: %s" % (PORT, error), file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
