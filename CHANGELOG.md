@@ -1,3 +1,10 @@
+# [1.11.0](https://github.com/sonn-audio/sonn-client/compare/v1.10.0...v1.11.0) (2026-12-19)
+
+
+### Features
+
+* **sendspin:** connect encrypted, as sendspin 1.0.0-rc2 requires ([456a4e6](https://github.com/sonn-audio/sonn-client/commit/456a4e6d0d29ccb749a30094fc3467ce87c2cdfe))
+
 # [1.10.0](https://github.com/sonn-audio/sonn-client/compare/v1.9.1...v1.10.0) (2026-10-10)
 
 
