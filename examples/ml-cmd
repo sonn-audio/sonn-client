@@ -21,6 +21,7 @@ a track starts, and left out for a track that was on before we listened.
     ML_STOP_KEY=1  make "stop" the stop key alone, leaving the player on
     ML_LISTEN   seconds to print what the bus says afterwards, for checking a setup
 """
+import collections
 import json
 import os
 import select
@@ -60,7 +61,13 @@ SEQUENCES = {
 CMSPAR = 0o10000000000  # stick parity: with PARODD the parity bit is 1 (mark), without it 0 (space)
 MARK, SPACE, ODD = "mark", "space", "odd"
 
-SEND_LIMIT = 3.0  # seconds; a telegram takes some 30 ms
+SEND_LIMIT = 4.0  # seconds; a telegram takes some 30 ms
+ECHO_LIMIT = 0.3  # seconds before a telegram we sent must have been heard back
+READ_LIMIT = 7.0  # seconds; a disc is read in 1 to 5
+ANSWER_TIME = 0.6  # seconds; until then the player may still tell about the disc before
+START_REST = 3.0  # seconds after a start; a digit sooner than some 2 goes to A.TAPE instead
+ON_LIMIT = 2.5  # seconds after a start; a player that is still not on by then hangs
+PARK_TIME = 5.0  # seconds after letting go before the player can be started anew
 EMPTY_READS = 20  # in a row, before the interface counts as gone
 
 
@@ -101,9 +108,13 @@ def write_part(parity, data):
         os.close(fd)
 
 
-def send(hex_telegram):
+def framed(hex_telegram):
     body = bytes.fromhex(hex_telegram)
-    frame = body + bytes([sum(body) & 0xFF])
+    return body + bytes([sum(body) & 0xFF])
+
+
+def send(hex_telegram):
+    frame = framed(hex_telegram)
     # MasterLink marks the first and the last byte of a telegram with the parity bit.
     write_part(MARK, frame[:1])
     write_part(SPACE, frame[1:])
@@ -164,6 +175,9 @@ class Player:
 
     def sent(self, command, now):
         self.asked = (command, now)
+
+    def reads(self):
+        return self.state in ("playing", "paused") and self.track is not None
 
     def at(self, now):
         if self.position is None or self.state != "playing" or self.track is None:
@@ -238,36 +252,133 @@ def telegrams_for(words):
 def watch():
     fd = open_port(ODD)
     player = Player()
+    # The last of what came in, our own telegrams included: that is how we know what we sent.
+    recent = bytearray()
+    renew = threading.Event()
+
+    def came_out(hex_telegram):
+        wanted, until = framed(hex_telegram) + b"\x00", time.monotonic() + ECHO_LIMIT
+        while time.monotonic() < until:
+            if wanted in bytes(recent):
+                return True
+            time.sleep(0.01)
+        return False
+
+    def send_surely(hex_telegram):
+        """Send, and see that it was on the bus as it should be.
+
+        Two talking at once spoils a telegram, and then sending it again is enough. The adapter can
+        also keep adding bytes of its own after such a clash; the player ignores everything from
+        then on, until the port has been closed and opened.
+        """
+        for attempt in range(3):
+            if attempt == 2:
+                renew.set()
+                while renew.is_set():
+                    time.sleep(0.02)
+            del recent[:]
+            send(hex_telegram)
+            if came_out(hex_telegram):
+                return
+            time.sleep(0.1)
+        give_up()
+
+    waiting = collections.deque()
+
+    def read_commands():
+        for line in sys.stdin:
+            if line.split():
+                waiting.append(line.split())
+        os._exit(0)  # whoever started us is gone
+
+    def send_all(telegrams, name):
+        for telegram, pause in telegrams:
+            player.sent(name, time.monotonic())
+            # A write that hangs would swallow this command and all that follow.
+            guard = threading.Timer(SEND_LIMIT, give_up)
+            guard.start()
+            send_surely(telegram)
+            guard.cancel()
+            time.sleep(pause)
+
+    def settle(least=ANSWER_TIME):
+        """Wait for the disc to be read: a key before that can throw the player off the CD.
+
+        True when it is read, False when the player is told to stop meanwhile, None when it is not
+        going to be read.
+        """
+        begun = time.monotonic()
+        while time.monotonic() - begun < READ_LIMIT:
+            if any(telegrams_for(words) == SEQUENCES["standby"] for words in list(waiting)):
+                return False
+            if time.monotonic() - begun > least:
+                if player.reads():
+                    return True
+                if player.state == "stopped" and time.monotonic() - begun > ON_LIMIT:
+                    return None
+            time.sleep(0.05)
+        return None
+
+    def wake():
+        """Start the player and see to it that it plays; False when it is told to stop meanwhile.
+
+        It can hang between off and on: it answers, takes a disc and never reads it. Another start
+        does not help then, letting go of it first does.
+        """
+        for attempt in range(2):
+            if attempt:
+                send_all(SEQUENCES["standby"], "standby")
+                time.sleep(PARK_TIME)
+            send_all(SEQUENCES["start"], "start")
+            settled = settle(START_REST)
+            if settled is not None:
+                return settled
+        print("ml-cmd: the player does not start", file=sys.stderr, flush=True)
+        return True
 
     def commands():
         try:
-            for line in sys.stdin:
-                words = line.split()
-                telegrams = telegrams_for(words) if words else []
-                if telegrams is None:
-                    print("ml-cmd: unknown command %r" % line.strip(), file=sys.stderr)
+            while True:
+                if not waiting:
+                    time.sleep(0.02)
                     continue
-                if words and words[0] in ("disc", "play") and player.state == "stopped":
-                    # The player is off or on another source, and takes no key for this one.
-                    telegrams = SEQUENCES["start"][:-1] + [(SEQUENCES["start"][-1][0], 1.5)] + telegrams
-                for telegram, pause in telegrams:
-                    player.sent(words[0], time.monotonic())
-                    # A write that hangs would swallow this command and all that follow.
-                    guard = threading.Timer(SEND_LIMIT, give_up)
-                    guard.start()
-                    send(telegram)
-                    guard.cancel()
-                    time.sleep(pause)
+                words = waiting.popleft()
+                telegrams = telegrams_for(words)
+                if telegrams is None:
+                    print("ml-cmd: unknown command %r" % " ".join(words), file=sys.stderr, flush=True)
+                    continue
+                if telegrams == SEQUENCES["start"]:
+                    wake()
+                    continue
+                # The player is off or on another source, and takes no key for this one.
+                if words[0] in ("disc", "play") and player.state == "stopped" and not wake():
+                    continue
+                # Several discs in a row: the last one is meant.
+                if words[0] == "disc" and any(later[0] == "disc" for later in list(waiting)):
+                    continue
+                send_all(telegrams, words[0])
+                if words[0] == "disc" and settle() is None and player.state == "stopped":
+                    # It went off the CD instead. Once more, unless another disc is asked by now.
+                    if wake() and not any(later[0] == "disc" for later in list(waiting)):
+                        send_all(telegrams, words[0])
+                        settle()
         except (OSError, ValueError) as error:
-            print("ml-cmd: %s" % error, file=sys.stderr)
+            print("ml-cmd: %s" % error, file=sys.stderr, flush=True)
             os._exit(1)
-        os._exit(0)  # whoever started us is gone
 
+    threading.Thread(target=read_commands, daemon=True).start()
     threading.Thread(target=commands, daemon=True).start()
     print("{}", flush=True)
     data, last, empty = b"", 0.0, 0
     while True:
-        ready, _, _ = select.select([fd], [], [], 60)
+        if renew.is_set():
+            print("ml-cmd: telegrams come out wrong, opening the interface again", file=sys.stderr, flush=True)
+            os.close(fd)
+            time.sleep(0.5)
+            fd = open_port(ODD)
+            data = b""
+            renew.clear()
+        ready, _, _ = select.select([fd], [], [], 0.2)
         if not ready:
             continue
         heard = os.read(fd, 512)
@@ -280,6 +391,8 @@ def watch():
             time.sleep(0.05)
             continue
         empty = 0
+        recent.extend(heard)
+        del recent[:-256]
         # A telegram comes in one go, so half of an old one is not the start of this.
         data = (data if now - last < 0.15 else b"") + heard
         last = now
