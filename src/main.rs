@@ -32,7 +32,7 @@ mod update;
 use anyhow::Result;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use std::time::Instant;
 use tokio::sync::watch;
@@ -59,6 +59,8 @@ const MAX_PLAYERS: u8 = 4;
 /// How long a server that has no client API is left alone. Long enough that it stops filling the
 /// journal, short enough that upgrading that server does not need a visit to the device.
 const DECLINED_RETRY_AFTER: Duration = Duration::from_secs(10 * 60);
+/// How often the other servers are asked whether somebody has claimed this device there.
+const CLAIM_CHECK: Duration = Duration::from_secs(30);
 /// Pause when every audioserver on the network has declined, so the search does not become a poll.
 const DISCOVERY_BACKOFF: Duration = Duration::from_secs(60);
 /// How many log lines are sent when the server does not say. Enough to cover a startup or a failed
@@ -190,7 +192,7 @@ async fn run() -> Result<()> {
 
         let (desired_tx, desired_rx) = watch::channel(desired);
         let (stop_tx, stop_rx) = watch::channel(false);
-        let poller = tokio::spawn(status_loop(
+        let polling = status_loop(
             api.clone(),
             config.device_id.clone(),
             statuses.clone(),
@@ -201,7 +203,18 @@ async fn run() -> Result<()> {
             inputs,
             bluetooth_commands.clone(),
             is_pinned(&config),
-        ));
+        );
+        request.attached_to = Some(api.base_url().to_string());
+        let others = other_servers(&candidates, api.base_url());
+        let moved_to: Arc<Mutex<Option<String>>> = Arc::default();
+        let taken = Arc::clone(&moved_to);
+        // Dropping the poller is what ends the supervisor below, so being taken over does too.
+        let poller = tokio::spawn(async move {
+            tokio::select! {
+                _ = polling => {}
+                _ = wait_until_taken(others, request, taken, CLAIM_CHECK) => {}
+            }
+        });
 
         // Returns when the poller gives up on this server (or its sender is dropped), having first
         // stopped every player, source and bridge it started.
@@ -223,7 +236,16 @@ async fn run() -> Result<()> {
         hooks
             .connection_event("disconnected", api.base_url(), &server.instance_name)
             .await;
-        warn!("lost contact with {}; rediscovering", api.base_url());
+        let moved_to = moved_to.lock().ok().and_then(|mut url| url.take());
+        match moved_to {
+            Some(url) => {
+                info!("{} was given this device; leaving {}", url, api.base_url());
+                // The next announcement names it, which makes it answer that it has us, and the one
+                // we leave is told where we went.
+                config::remember_server(&mut config, Some(&url));
+            }
+            None => warn!("lost contact with {}; rediscovering", api.base_url()),
+        }
     }
 }
 
@@ -376,17 +398,16 @@ async fn announce(
         // it: the server it was attached to keeps it. Only when it has no memory of one does the
         // tie fall back to who heard from it last.
         warn!(
-            "{} servers say they have this device; keeping the one it belongs to",
+            "{} servers say they have this device; keeping the one it belongs to, or was just given to",
             claimed.len()
         );
         let attached = config.attached_server.clone();
         claimed.sort_by(|left, right| {
-            let ours = |api: &ServerApi| attached.as_deref() == Some(api.base_url());
-            // Ours first, then whoever a person just picked, then who heard from us last.
-            ours(&right.1)
-                .cmp(&ours(&left.1))
-                .then_with(|| right.2.claimed_by_hand.cmp(&left.2.claimed_by_hand))
-                .then_with(|| right.2.claimed_at.cmp(&left.2.claimed_at))
+            rank(
+                (&left.1, &left.2),
+                (&right.1, &right.2),
+                attached.as_deref(),
+            )
         });
     }
 
@@ -405,6 +426,67 @@ async fn announce(
         say_goodbye(&api, request, chosen.1.base_url()).await;
     }
     claimed.into_iter().next()
+}
+
+/// Which of two servers that both say they have this device comes first.
+///
+/// Whoever a person just picked: the server this device leaves still has it written down, and says
+/// so just as loudly. Then the one it belongs to, then who heard from it last.
+fn rank(
+    left: (&ServerApi, &DesiredConfig),
+    right: (&ServerApi, &DesiredConfig),
+    attached: Option<&str>,
+) -> std::cmp::Ordering {
+    let ours = |api: &ServerApi| attached == Some(api.base_url());
+    right
+        .1
+        .claimed_by_hand
+        .cmp(&left.1.claimed_by_hand)
+        .then_with(|| ours(right.0).cmp(&ours(left.0)))
+        .then_with(|| right.1.claimed_at.cmp(&left.1.claimed_at))
+}
+
+/// The servers in earshot that do not run this device.
+fn other_servers(candidates: &[DiscoveredServer], attached: &str) -> Vec<ServerApi> {
+    candidates
+        .iter()
+        .filter_map(|server| {
+            ServerApi::new(&server.base_url, &server.register_path, &server.status_path).ok()
+        })
+        .filter(|api| api.base_url() != attached)
+        .collect()
+}
+
+/// Keeps announcing this device to the servers that do not have it, and returns when a person has
+/// claimed it on one of them, which is then in `taken`.
+///
+/// Such a server cannot reach this device: the claim sits there until we ask. Without this it would
+/// be heard at the next restart, and until then the speaker is on both screens and moves nowhere.
+/// Any other answer is ignored, as in `announce`: only a person moves a device.
+async fn wait_until_taken(
+    others: Vec<ServerApi>,
+    request: ClientRegisterRequest,
+    taken: Arc<Mutex<Option<String>>>,
+    every: Duration,
+) {
+    if others.is_empty() {
+        return std::future::pending().await;
+    }
+    loop {
+        tokio::time::sleep(every).await;
+        for api in &others {
+            match api.register(&request).await {
+                Ok(desired) if desired.claimed && desired.claimed_by_hand => {
+                    if let Ok(mut url) = taken.lock() {
+                        *url = Some(api.base_url().to_string());
+                    }
+                    return;
+                }
+                Ok(_) => {}
+                Err(err) => debug!("could not ask {}: {:#}", api.base_url(), err),
+            }
+        }
+    }
 }
 
 /// Tell a server this device went to another one. One attempt: it is a courtesy, and the next
@@ -1071,6 +1153,76 @@ mod tests {
         let stated = describe_server_preference(&config);
         assert!(stated.contains("192.168.1.209"), "the url wins: {stated}");
         assert!(is_pinned(&config));
+    }
+
+    fn server(base_url: &str) -> ServerApi {
+        ServerApi::new(
+            base_url,
+            "/api/sonnclients/register",
+            "/api/sonnclients/{device_id}/status",
+        )
+        .unwrap()
+    }
+
+    fn answer(json: &str) -> DesiredConfig {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn a_server_picked_by_hand_comes_before_the_one_that_still_has_the_device() {
+        use std::cmp::Ordering;
+        let (old, new) = (
+            server("http://192.0.2.1:7090"),
+            server("http://192.0.2.2:7090"),
+        );
+        let ours = Some("http://192.0.2.1:7090");
+        let known = answer(r#"{"claimed":true,"claimed_at":"2026-01-01T00:00:00Z"}"#);
+        let later = answer(r#"{"claimed":true,"claimed_at":"2026-01-02T00:00:00Z"}"#);
+        let by_hand = answer(r#"{"claimed":true,"claimed_by_hand":true}"#);
+
+        assert_eq!(
+            rank((&old, &known), (&new, &by_hand), ours),
+            Ordering::Greater
+        );
+        assert_eq!(rank((&old, &known), (&new, &later), ours), Ordering::Less);
+        assert_eq!(
+            rank((&old, &known), (&new, &later), None),
+            Ordering::Greater
+        );
+    }
+
+    #[tokio::test]
+    async fn a_claim_on_another_server_is_heard_while_this_one_still_answers() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let serving = tokio::spawn(async move {
+            // Not ours, then an old entry that claims by itself, then a person.
+            for body in [
+                r#"{"claimed":false}"#,
+                r#"{"claimed":true}"#,
+                r#"{"claimed":true,"claimed_by_hand":true}"#,
+            ] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut asked = [0u8; 4096];
+                let _ = socket.read(&mut asked).await.unwrap();
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+        let taken = Arc::default();
+        wait_until_taken(
+            vec![server(&url)],
+            ClientRegisterRequest::default(),
+            Arc::clone(&taken),
+            Duration::from_millis(1),
+        )
+        .await;
+        assert_eq!(taken.lock().unwrap().as_deref(), Some(url.as_str()));
+        serving.await.unwrap();
     }
 
     #[test]

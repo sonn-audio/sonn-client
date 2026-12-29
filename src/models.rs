@@ -31,6 +31,7 @@ pub struct OutputDeviceInfo {
 
 /// What this build can do, so the server can offer the right things in its UI without probing.
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(Default))]
 pub struct ClientCapabilities {
     /// Codecs we will accept for the player role, best first.
     pub codecs: Vec<String>,
@@ -58,6 +59,7 @@ pub struct ComponentStatus {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(Default))]
 pub struct ClientRegisterRequest {
     /// Stable identity of the *device*, generated once and kept in config.toml. Also the default
     /// Sendspin `client_id` when the server does not assign one.
