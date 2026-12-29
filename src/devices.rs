@@ -43,6 +43,44 @@ pub fn list_input_devices() -> Result<Vec<OutputDeviceInfo>> {
     Ok(list_devices(Direction::Input))
 }
 
+/// Tells when the cards are worth listing again.
+///
+/// Listing opens every card to ask what it can do, and that is not free while music plays: closing
+/// a HiFiBerry DAC+ ADC holds a processor core for 50 ms with interrupts off. Done on every status
+/// report, it hit the core that serves USB every so often, and a speaker there lost 50 ms of music.
+#[derive(Debug, Default)]
+pub struct CardWatch {
+    seen: Option<String>,
+}
+
+impl CardWatch {
+    /// Take the cards that are present now as listed.
+    pub fn new() -> Self {
+        Self { seen: present() }
+    }
+
+    /// Whether a card came or went since the last call.
+    pub fn changed(&mut self) -> bool {
+        self.differs(present())
+    }
+
+    /// A machine that cannot say what is present counts as changed: listing is then the only way.
+    fn differs(&mut self, now: Option<String>) -> bool {
+        if now.is_some() && now == self.seen {
+            return false;
+        }
+        self.seen = now;
+        true
+    }
+}
+
+/// The cards and their devices as the kernel names them, read without opening any of them.
+fn present() -> Option<String> {
+    let cards = std::fs::read_to_string("/proc/asound/cards").ok()?;
+    let devices = std::fs::read_to_string("/proc/asound/pcm").ok()?;
+    Some(cards + &devices)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Direction {
     Output,
@@ -282,6 +320,24 @@ mod tests {
             sample_rates: vec![48_000],
             is_default: false,
         }
+    }
+
+    #[test]
+    fn the_cards_are_listed_again_only_when_one_came_or_went() {
+        let mut watch = CardWatch {
+            seen: Some("0 [DAC]".to_string()),
+        };
+        assert!(!watch.differs(Some("0 [DAC]".to_string())));
+        assert!(watch.differs(Some("0 [DAC] 1 [USB]".to_string())));
+        assert!(!watch.differs(Some("0 [DAC] 1 [USB]".to_string())));
+        assert!(watch.differs(Some("0 [DAC]".to_string())));
+    }
+
+    #[test]
+    fn a_machine_that_cannot_name_its_cards_is_always_listed() {
+        let mut watch = CardWatch { seen: None };
+        assert!(watch.differs(None));
+        assert!(watch.differs(None));
     }
 
     #[test]

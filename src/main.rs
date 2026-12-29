@@ -163,6 +163,8 @@ async fn run() -> Result<()> {
     loop {
         let candidates = discover_candidates(&config, &declined).await;
 
+        // Before listing, so a card that appears meanwhile is still seen as new.
+        let cards = devices::CardWatch::new();
         let outputs = devices::list_output_devices().unwrap_or_else(|err| {
             // Reported as no outputs rather than fatal: the device still registers, so the server can
             // show it with an empty card list instead of the user seeing nothing at all.
@@ -206,6 +208,7 @@ async fn run() -> Result<()> {
             Arc::clone(&hooks),
             desired_tx,
             stop_tx,
+            cards,
             bluetooth_commands.clone(),
             is_pinned(&config),
         );
@@ -565,13 +568,16 @@ async fn status_loop(
     hooks: Arc<hooks::HookRunner>,
     desired_tx: watch::Sender<DesiredConfig>,
     stop_tx: watch::Sender<bool>,
+    mut cards: devices::CardWatch,
     bluetooth_commands: bluetooth::CommandBus,
     // Whether this device was told which server to use, rather than having found one.
     pinned: bool,
 ) {
     let device_id = introduction.device_id.clone();
-    let mut reported_outputs = hash_outputs(&introduction.outputs);
-    let mut reported_inputs = hash_outputs(&introduction.inputs);
+    let mut outputs = introduction.outputs.clone();
+    let mut inputs = introduction.inputs.clone();
+    let mut reported_outputs = hash_outputs(&outputs);
+    let mut reported_inputs = hash_outputs(&inputs);
     let mut failures = 0u32;
     let mut silent_since: Option<Instant> = None;
     let mut interval = Duration::from_millis(DEFAULT_POLL_MS);
@@ -585,9 +591,11 @@ async fn status_loop(
             _ = statuses.news() => tokio::time::sleep(NEWS_SETTLE).await,
         }
 
-        let outputs = devices::list_output_devices().unwrap_or_default();
+        if cards.changed() {
+            outputs = devices::list_output_devices().unwrap_or_default();
+            inputs = devices::list_input_devices().unwrap_or_default();
+        }
         let outputs_hash = hash_outputs(&outputs);
-        let inputs = devices::list_input_devices().unwrap_or_default();
         let inputs_hash = hash_outputs(&inputs);
         let request = ClientStatusRequest {
             state: statuses.device_state(),
@@ -615,8 +623,8 @@ async fn status_loop(
                     "{} does not know this device; registering again",
                     api.base_url()
                 );
-                introduction.outputs = outputs;
-                introduction.inputs = inputs;
+                introduction.outputs = outputs.clone();
+                introduction.inputs = inputs.clone();
                 introduction.components = statuses.components();
                 if let Registration::Accepted(desired) = register(&api, &introduction).await {
                     if desired.claimed {
