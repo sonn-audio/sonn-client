@@ -257,7 +257,7 @@ pub async fn run(
     let mut player_status = player.status();
     report(&player_status.borrow(), &status);
 
-    // The crate reconnects on its own, waiting longer each time up to a minute, so this returns only
+    // The crate reconnects on its own, waiting longer each time up to ten seconds, so this returns only
     // when the player gives up for good.
     let session = player.run_outbound(&url, Some(RECONNECT_DELAY));
     tokio::pin!(session);

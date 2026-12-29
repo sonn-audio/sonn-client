@@ -55,6 +55,10 @@ const NEWS_SETTLE: Duration = Duration::from_millis(60);
 const MAX_POLL_MS: u64 = 60_000;
 /// How many failed status posts before we assume the server moved and start over from discovery.
 const MAX_STATUS_FAILURES: u32 = 3;
+/// How long a server that was found may stay silent before this device looks for it elsewhere. A
+/// restart fits in it, and everything here keeps running meanwhile; only a server that came back on
+/// another address has to wait it out.
+const SERVER_GRACE: Duration = Duration::from_secs(120);
 const REGISTER_ATTEMPTS: u32 = 3;
 /// Players one device can run at once, one per sound card. A build limit, not a licence.
 const MAX_PLAYERS: u8 = 4;
@@ -194,19 +198,17 @@ async fn run() -> Result<()> {
 
         let (desired_tx, desired_rx) = watch::channel(desired);
         let (stop_tx, stop_rx) = watch::channel(false);
+        request.attached_to = Some(api.base_url().to_string());
         let polling = status_loop(
             api.clone(),
-            config.device_id.clone(),
+            request.clone(),
             statuses.clone(),
             Arc::clone(&hooks),
             desired_tx,
             stop_tx,
-            outputs,
-            inputs,
             bluetooth_commands.clone(),
             is_pinned(&config),
         );
-        request.attached_to = Some(api.base_url().to_string());
         let others = other_servers(&candidates, api.base_url());
         let moved_to: Arc<Mutex<Option<String>>> = Arc::default();
         let taken = Arc::clone(&moved_to);
@@ -557,20 +559,21 @@ async fn register(api: &ServerApi, request: &ClientRegisterRequest) -> Registrat
 #[allow(clippy::too_many_arguments)]
 async fn status_loop(
     api: ServerApi,
-    device_id: String,
+    // How this device introduced itself, for a server that forgot it in a restart.
+    mut introduction: ClientRegisterRequest,
     statuses: status::Registry,
     hooks: Arc<hooks::HookRunner>,
     desired_tx: watch::Sender<DesiredConfig>,
     stop_tx: watch::Sender<bool>,
-    initial_outputs: Vec<OutputDeviceInfo>,
-    initial_inputs: Vec<OutputDeviceInfo>,
     bluetooth_commands: bluetooth::CommandBus,
     // Whether this device was told which server to use, rather than having found one.
     pinned: bool,
 ) {
-    let mut reported_outputs = hash_outputs(&initial_outputs);
-    let mut reported_inputs = hash_outputs(&initial_inputs);
+    let device_id = introduction.device_id.clone();
+    let mut reported_outputs = hash_outputs(&introduction.outputs);
+    let mut reported_inputs = hash_outputs(&introduction.inputs);
     let mut failures = 0u32;
+    let mut silent_since: Option<Instant> = None;
     let mut interval = Duration::from_millis(DEFAULT_POLL_MS);
 
     let mut decks = deck::Decks::new(statuses.clone());
@@ -606,17 +609,38 @@ async fn status_loop(
             Ok(StatusOutcome::Unknown) => {
                 // A server that has forgotten this device knows nothing about its sound cards, so
                 // what it hands back would be a desired state built on a blank. Registering again
-                // is the whole fix, and it is what the outer loop does when this returns.
-                warn!(
+                // is the whole fix. A server that was only restarted still has this device in its
+                // settings, and then nothing here has to stop for it.
+                info!(
                     "{} does not know this device; registering again",
                     api.base_url()
                 );
+                introduction.outputs = outputs;
+                introduction.inputs = inputs;
+                introduction.components = statuses.components();
+                if let Registration::Accepted(desired) = register(&api, &introduction).await {
+                    if desired.claimed {
+                        failures = 0;
+                        silent_since = None;
+                        reported_outputs = outputs_hash;
+                        reported_inputs = inputs_hash;
+                        decks.reconcile(&desired.sources);
+                        if desired_tx.send(*desired).is_err() {
+                            return;
+                        }
+                        continue;
+                    }
+                }
                 let _ = stop_tx.send(true);
                 return;
             }
             Ok(StatusOutcome::Desired(desired)) => {
                 let desired = *desired;
+                if failures >= MAX_STATUS_FAILURES {
+                    info!("{} answers again", api.base_url());
+                }
                 failures = 0;
+                silent_since = None;
                 reported_outputs = outputs_hash;
                 reported_inputs = inputs_hash;
                 interval = poll_interval(&desired);
@@ -649,25 +673,24 @@ async fn status_loop(
             }
             Err(err) => {
                 failures += 1;
-                warn!(
-                    "status post failed ({}/{}): {:#}",
-                    failures, MAX_STATUS_FAILURES, err
-                );
-                if failures >= MAX_STATUS_FAILURES {
-                    if pinned {
-                        // There is nothing to rediscover, so there is nothing to gain by tearing
-                        // the device down: everything it runs would be started again from the same
-                        // configuration by the same server. And the cost of tearing down is real --
-                        // the Bluetooth sink disappears, and the phone playing through it drops back
-                        // to its own speaker. A server being restarted should not empty the room.
-                        if failures == MAX_STATUS_FAILURES {
-                            warn!(
-                                "{} is not answering; keeping everything running until it does",
-                                api.base_url()
-                            );
-                        }
-                        continue;
-                    }
+                let silent = silent_since.get_or_insert_with(Instant::now).elapsed();
+                if failures <= MAX_STATUS_FAILURES {
+                    warn!(
+                        "status post failed ({}/{}): {:#}",
+                        failures, MAX_STATUS_FAILURES, err
+                    );
+                }
+                if failures == MAX_STATUS_FAILURES {
+                    // Tearing down has a real cost: the Bluetooth sink disappears, and the phone
+                    // playing through it drops back to its own speaker; a watched hook loses what
+                    // its player does. A server being restarted should not empty the room.
+                    warn!(
+                        "{} is not answering; keeping everything running until it does",
+                        api.base_url()
+                    );
+                }
+                // With a pinned server there is nothing to rediscover, so nothing to gain either.
+                if !pinned && failures >= MAX_STATUS_FAILURES && silent >= SERVER_GRACE {
                     let _ = stop_tx.send(true);
                     return;
                 }
