@@ -60,6 +60,9 @@ SEQUENCES = {
 CMSPAR = 0o10000000000  # stick parity: with PARODD the parity bit is 1 (mark), without it 0 (space)
 MARK, SPACE, ODD = "mark", "space", "odd"
 
+SEND_LIMIT = 3.0  # seconds; a telegram takes some 30 ms
+EMPTY_READS = 20  # in a row, before the interface counts as gone
+
 
 def key(code):
     return "c103010a0000000d0201%02x%02x" % (SOURCE, code)
@@ -105,6 +108,11 @@ def send(hex_telegram):
     write_part(MARK, frame[:1])
     write_part(SPACE, frame[1:])
     write_part(MARK, b"\x00")
+
+
+def give_up():
+    print("ml-cmd: the interface does not take a telegram", file=sys.stderr, flush=True)
+    os._exit(1)
 
 
 def listen(seconds):
@@ -239,9 +247,16 @@ def watch():
                 if telegrams is None:
                     print("ml-cmd: unknown command %r" % line.strip(), file=sys.stderr)
                     continue
+                if words and words[0] in ("disc", "play") and player.state == "stopped":
+                    # The player is off or on another source, and takes no key for this one.
+                    telegrams = SEQUENCES["start"][:-1] + [(SEQUENCES["start"][-1][0], 1.5)] + telegrams
                 for telegram, pause in telegrams:
                     player.sent(words[0], time.monotonic())
+                    # A write that hangs would swallow this command and all that follow.
+                    guard = threading.Timer(SEND_LIMIT, give_up)
+                    guard.start()
                     send(telegram)
+                    guard.cancel()
                     time.sleep(pause)
         except (OSError, ValueError) as error:
             print("ml-cmd: %s" % error, file=sys.stderr)
@@ -250,7 +265,7 @@ def watch():
 
     threading.Thread(target=commands, daemon=True).start()
     print("{}", flush=True)
-    data, last = b"", 0.0
+    data, last, empty = b"", 0.0, 0
     while True:
         ready, _, _ = select.select([fd], [], [], 60)
         if not ready:
@@ -258,7 +273,13 @@ def watch():
         heard = os.read(fd, 512)
         now = time.monotonic()
         if not heard:
-            raise OSError("the interface is gone")
+            # Once is another reader that was just ahead of us, on and on is a pulled plug.
+            empty += 1
+            if empty >= EMPTY_READS:
+                raise OSError("the interface is gone")
+            time.sleep(0.05)
+            continue
+        empty = 0
         # A telegram comes in one go, so half of an old one is not the start of this.
         data = (data if now - last < 0.15 else b"") + heard
         last = now

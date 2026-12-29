@@ -162,7 +162,7 @@ async fn watch_once(
     let child = hooks::shell_argv(script, "watch", &[])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn();
     let mut child = match child {
@@ -175,6 +175,16 @@ async fn watch_once(
     let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
         return Ended::Silent(None);
     };
+    if let Some(stderr) = child.stderr.take() {
+        let client_id = client_id.to_string();
+        // Ends with the hook. What it complains about is the only clue to why it stopped.
+        tokio::spawn(async move {
+            let mut complaints = BufReader::new(stderr).lines();
+            while let Ok(Some(line)) = complaints.next_line().await {
+                warn!("input {}: hook: {}", client_id, line);
+            }
+        });
+    }
     let mut lines = BufReader::new(stdout).lines();
     let mut heard = false;
     loop {
