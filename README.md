@@ -202,8 +202,16 @@ turns it on because nothing asked.
 
 The hook is called as `<hook> <command> [args]`: `start` and `stop` when a zone takes and leaves
 the input, `play`, `pause`, `next` and `previous` from the zone's transport, and `disc <n>` from a
-remote's disc keys. [`examples/ml-cmd`](examples/ml-cmd) is such a hook for a BeoSound 9000 on a
-MasterLink interface: one Python file, no broker, nothing to keep running.
+remote's disc keys.
+
+A hook that also knows what the player does can be kept running: it is started once as
+`<hook> watch`, reads the same commands as lines from stdin, and prints a line of JSON when it
+starts (`{}`) and whenever something changes: `{"state":"playing","disc":3,"track":2,"position":0}`.
+That is how a button pressed on the player itself reaches the server. A hook that does not know
+`watch` should exit with 2, and is then run once for every command.
+
+[`examples/ml-cmd`](examples/ml-cmd) is such a hook for a BeoSound 9000 on a MasterLink interface:
+one Python file that does both.
 
 ## Beoremote One
 

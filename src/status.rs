@@ -5,12 +5,13 @@
 //! a lock is only ever held for a field assignment, never across an await.
 
 use crate::models::{
-    BeoremoteStatusReport, ComponentStatus, PairingStatusReport, PlayerStatusReport,
+    BeoremoteStatusReport, ComponentStatus, PairingStatusReport, PlayerStatusReport, PlayingReport,
     SourceStatusReport,
 };
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tokio::sync::Notify;
 
 /// Player lifecycle as the server sees it. `Streaming` is the only one that means audio is moving.
 pub const STATE_IDLE: &str = "idle";
@@ -96,6 +97,9 @@ type SharedSources = Arc<Mutex<HashMap<String, SourceSnapshot>>>;
 pub struct Registry {
     players: Shared,
     sources: SharedSources,
+    /// What the players behind the inputs say, and when they said it.
+    playing: Arc<Mutex<HashMap<String, (PlayingReport, Instant)>>>,
+    news: Arc<Notify>,
     components: Arc<Mutex<Vec<ComponentStatus>>>,
     pairing: Arc<Mutex<Option<PairingStatusReport>>>,
     beoremote: Arc<Mutex<Option<BeoremoteStatusReport>>>,
@@ -108,6 +112,8 @@ impl Registry {
         Self {
             players: Arc::new(Mutex::new(HashMap::new())),
             sources: Arc::new(Mutex::new(HashMap::new())),
+            playing: Arc::new(Mutex::new(HashMap::new())),
+            news: Arc::new(Notify::new()),
             components: Arc::new(Mutex::new(Vec::new())),
             pairing: Arc::new(Mutex::new(None)),
             beoremote: Arc::new(Mutex::new(None)),
@@ -149,6 +155,7 @@ impl Registry {
                 channels: snapshot.channels,
                 level: snapshot.level,
                 signal: snapshot.signal.clone(),
+                playing: self.playing(client_id),
                 sendspin_id: snapshot.sendspin_id.clone(),
                 clock_rtt_ms: snapshot.clock_rtt_ms,
                 last_error: snapshot.last_error.clone(),
@@ -156,6 +163,38 @@ impl Registry {
             .collect();
         reports.sort_by(|a, b| a.client_id.cmp(&b.client_id));
         reports
+    }
+
+    /// Somebody pressed a button on the player, or its track ended: the server hears that at once.
+    pub fn set_playing(&self, client_id: &str, playing: Option<PlayingReport>) {
+        let Ok(mut slot) = self.playing.lock() else {
+            return;
+        };
+        let known = match playing {
+            Some(playing) => slot.insert(client_id.to_string(), (playing, Instant::now())),
+            None => slot.remove(client_id),
+        };
+        if known.is_some() || slot.contains_key(client_id) {
+            self.news.notify_one();
+        }
+    }
+
+    /// What plays, with the position it is at now.
+    pub fn playing(&self, client_id: &str) -> Option<PlayingReport> {
+        let slot = self.playing.lock().ok()?;
+        let (playing, since) = slot.get(client_id)?;
+        let mut playing = playing.clone();
+        if playing.state.as_deref() == Some("playing") && playing.track.is_some() {
+            playing.position = playing
+                .position
+                .map(|at| at + since.elapsed().as_secs_f64());
+        }
+        Some(playing)
+    }
+
+    /// Returns when there is something the server should not have to wait for.
+    pub async fn news(&self) {
+        self.news.notified().await;
     }
 
     /// Replace the component report. Written after every install/removal attempt.

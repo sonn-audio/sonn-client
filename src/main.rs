@@ -12,6 +12,7 @@ mod beoremote;
 mod bluetooth;
 mod components;
 mod config;
+mod deck;
 mod devices;
 mod discovery;
 mod health;
@@ -50,6 +51,7 @@ use crate::supervisor::SupervisorContext;
 
 const DEFAULT_POLL_MS: u64 = 5_000;
 const MIN_POLL_MS: u64 = 1_000;
+const NEWS_SETTLE: Duration = Duration::from_millis(60);
 const MAX_POLL_MS: u64 = 60_000;
 /// How many failed status posts before we assume the server moved and start over from discovery.
 const MAX_STATUS_FAILURES: u32 = 3;
@@ -571,8 +573,14 @@ async fn status_loop(
     let mut failures = 0u32;
     let mut interval = Duration::from_millis(DEFAULT_POLL_MS);
 
+    let mut decks = deck::Decks::new(statuses.clone());
+
     loop {
-        tokio::time::sleep(interval).await;
+        tokio::select! {
+            _ = tokio::time::sleep(interval) => {}
+            // A changer says the same thing in a few telegrams, so let it finish.
+            _ = statuses.news() => tokio::time::sleep(NEWS_SETTLE).await,
+        }
 
         let outputs = devices::list_output_devices().unwrap_or_default();
         let outputs_hash = hash_outputs(&outputs);
@@ -631,8 +639,9 @@ async fn status_loop(
                 // Transport for the gear on an input goes to that input's own hook, so the script
                 // that speaks to a BeoSound is configured with the input rather than with the box.
                 for command in &desired.source_commands {
-                    run_source_command(&desired, command, &bluetooth_commands).await;
+                    run_source_command(&desired, command, &bluetooth_commands, &decks).await;
                 }
+                decks.reconcile(&desired.sources);
                 if desired_tx.send(desired).is_err() {
                     // Nobody left to act on it.
                     return;
@@ -796,6 +805,7 @@ async fn run_source_command(
     desired: &DesiredConfig,
     command: &SourceCommand,
     bluetooth: &bluetooth::CommandBus,
+    decks: &deck::Decks,
 ) {
     // Bluetooth first: its input has no hook and no capture device, because the thing to command is
     // the phone, and AVRCP is the wire for it.
@@ -847,7 +857,9 @@ async fn run_source_command(
         command.command,
         command.args.join(" ")
     );
-    hooks::run_control_hook(hook, &command.command, &command.args).await;
+    if !decks.send(&command.client_id, &command.command, &command.args) {
+        hooks::run_control_hook(hook, &command.command, &command.args).await;
+    }
 }
 
 fn hash_outputs(outputs: &[OutputDeviceInfo]) -> u64 {

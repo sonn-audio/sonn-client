@@ -185,6 +185,22 @@ pub struct PairedRemote {
     pub kind: String,
 }
 
+/// What the player behind an input says it does. See [`crate::deck`].
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PlayingReport {
+    /// `playing` | `paused` | `stopped`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disc: Option<u32>,
+    /// Absent while a changer is moving to another disc.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track: Option<u32>,
+    /// Seconds into the track, at the moment of the report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<f64>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct SourceStatusReport {
     pub client_id: String,
@@ -206,6 +222,9 @@ pub struct SourceStatusReport {
     /// `present` | `absent`
     #[serde(skip_serializing_if = "Option::is_none")]
     pub signal: Option<String>,
+    /// What the player on this input says it plays, when its hook can tell.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub playing: Option<PlayingReport>,
     /// The `client_id` this source has on the Sendspin wire: its public key. `client_id` above
     /// is the name the server configured it under.
     #[serde(skip_serializing_if = "Option::is_none")]

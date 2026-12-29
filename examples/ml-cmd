@@ -6,19 +6,27 @@
     ml-cmd standby         switch it off (what "stop" means from sonn-client)
     ml-cmd disc <1-6>      choose a disc
     ml-cmd raw <hex>       any telegram, without checksum and without the closing 00
+    ml-cmd watch           keep listening: the commands above as lines on stdin, and on stdout a
+                           line of JSON whenever the player goes to another disc or track, pauses
+                           or plays on, also when somebody presses a button on it
 
-No broker and nothing to keep running: it writes the telegram to the serial port and exits. As a sonn-client control hook it is called with start, stop, play, pause, next and previous;
-there "stop" means the zone has left this source, so the player is switched off.
+sonn-client runs it as "watch" and keeps it running; one that is too old for that runs it once for
+every command. "stop" means the zone has left this source, so the player is switched off.
+
+The player tells its disc and its track, but not how far it is: that is counted here from the moment
+a track starts, and left out for a track that was on before we listened.
 
     ML_PORT     serial port of the MasterLink interface (default: the MDT USB adapter)
     ML_SOURCE   source byte a key is sent for (default 0x8d, the CD player)
     ML_STOP_KEY=1  make "stop" the stop key alone, leaving the player on
     ML_LISTEN   seconds to print what the bus says afterwards, for checking a setup
 """
+import json
 import os
 import select
 import sys
 import termios
+import threading
 import time
 
 PORT = os.environ.get(
@@ -114,29 +122,163 @@ def listen(seconds):
     print("heard %d bytes: %s" % (len(heard), heard.hex() or "-"))
 
 
+MASTER = 0xC1
+STATUS, TRACK_INFO = 0x87, 0x82
+PLAYING, NO_TRACK = 0x02, 0xFF
+
+
+def split(data):
+    """The telegrams in what was read, and what is left of it."""
+    found = []
+    while len(data) >= 12:
+        end = 10 + data[8] + 2
+        if data[2] == 1:
+            if len(data) < end:
+                break
+            if sum(data[: end - 2]) & 0xFF == data[end - 2]:
+                found.append(data[: end - 2])
+                data = data[end:]
+                continue
+        data = data[1:]
+    return found, data
+
+
+class Player:
+    """What the player does, from the telegrams the audio master sends about it."""
+
+    def __init__(self):
+        self.state = None
+        self.disc = self.track = None
+        self.position = None  # when it was last set, at `since`
+        self.since = 0.0
+        self.told = 0.0  # the last status, which the same news follows in another form
+        self.asked = (None, 0.0)
+
+    def sent(self, command, now):
+        self.asked = (command, now)
+
+    def at(self, now):
+        if self.position is None or self.state != "playing" or self.track is None:
+            return self.position
+        return self.position + now - self.since
+
+    def hear(self, telegram, now):
+        """True when there is something to tell."""
+        if telegram[1] != MASTER:
+            return False
+        if telegram[7] == STATUS and len(telegram) >= 22:
+            self.told = now
+            if telegram[10] != SOURCE or not telegram[11] & 0x08:
+                return self.set("stopped", None, None, now)
+            return self.set(self.word(telegram[21]), telegram[17], telegram[19], now)
+        if telegram[7] == TRACK_INFO and len(telegram) >= 18 and telegram[11] == SOURCE:
+            # Mostly the status again. Alone, and for the same track, it is that track from the
+            # start, unless it only answers a play key.
+            alone = now - self.told > 0.5 and telegram[13] == PLAYING and self.state == "playing"
+            answer = self.asked[0] not in (None, "previous") and now - self.asked[1] < 1
+            if alone and not answer and telegram[12] == self.track and telegram[17] == self.disc:
+                self.told, self.position, self.since = now, 0.0, now
+                return True
+        return False
+
+    @staticmethod
+    def word(state):
+        return "playing" if state == PLAYING else "paused"
+
+    def set(self, state, disc, track, now):
+        track = None if track == NO_TRACK else track
+        if (state, disc, track) == (self.state, self.disc, self.track):
+            return False
+        position = self.at(now)
+        if (disc, track) != (self.disc, self.track):
+            # On its way already when we came: no telling how far.
+            position = 0.0 if self.state in ("playing", "paused") else None
+        self.state, self.disc, self.track = state, disc, track
+        self.position, self.since = position, now
+        return True
+
+    def line(self, now):
+        news = {"state": self.state}
+        if self.disc is not None:
+            news["disc"] = self.disc
+        if self.track is not None:
+            news["track"] = self.track
+            if self.position is not None:
+                news["position"] = round(self.at(now), 2)
+        return json.dumps(news)
+
+
+def telegrams_for(words):
+    """What to send for a command, with the pause after each; None when it is not one."""
+    name = words[0].lower()
+    name = {"activate": "start", "deactivate": "standby", "end": "standby"}.get(name, name)
+    if name == "stop" and os.environ.get("ML_STOP_KEY") != "1":
+        name = "standby"
+    if name == "disc" and len(words) > 1 and words[1] in list("123456"):
+        # A digit as a forwarded key for the audio product picks the disc outright; as a plain
+        # Beo4 key the player ignores it, with or without SELECT in front.
+        return [("c103010a00000020050200010000%02x" % int(words[1]), 0.0)]
+    if name == "raw" and len(words) > 1:
+        return [(words[1], 0.0)]
+    if name in SEQUENCES:
+        return SEQUENCES[name]
+    if name in KEYS:
+        return [(key(KEYS[name]), 0.0)]
+    return None
+
+
+def watch():
+    fd = open_port(ODD)
+    player = Player()
+
+    def commands():
+        try:
+            for line in sys.stdin:
+                words = line.split()
+                telegrams = telegrams_for(words) if words else []
+                if telegrams is None:
+                    print("ml-cmd: unknown command %r" % line.strip(), file=sys.stderr)
+                    continue
+                for telegram, pause in telegrams:
+                    player.sent(words[0], time.monotonic())
+                    send(telegram)
+                    time.sleep(pause)
+        except (OSError, ValueError) as error:
+            print("ml-cmd: %s" % error, file=sys.stderr)
+            os._exit(1)
+        os._exit(0)  # whoever started us is gone
+
+    threading.Thread(target=commands, daemon=True).start()
+    print("{}", flush=True)
+    data, last = b"", 0.0
+    while True:
+        ready, _, _ = select.select([fd], [], [], 60)
+        if not ready:
+            continue
+        heard = os.read(fd, 512)
+        now = time.monotonic()
+        if not heard:
+            raise OSError("the interface is gone")
+        # A telegram comes in one go, so half of an old one is not the start of this.
+        data = (data if now - last < 0.15 else b"") + heard
+        last = now
+        telegrams, data = split(data)
+        for telegram in telegrams:
+            if player.hear(telegram, now):
+                print(player.line(now), flush=True)
+
+
 def main(argv):
     if len(argv) < 2 or argv[1] in ("-h", "--help"):
         print(__doc__.strip())
         return 0 if len(argv) > 1 else 2
-    name = argv[1].lower()
-    name = {"activate": "start", "deactivate": "standby", "end": "standby"}.get(name, name)
-    if name == "stop" and os.environ.get("ML_STOP_KEY") != "1":
-        name = "standby"
-    if name == "disc" and len(argv) > 2 and argv[2] in list("123456"):
-        # A digit as a forwarded key for the audio product picks the disc outright; as a plain
-        # Beo4 key the player ignores it, with or without SELECT in front.
-        telegrams = [("c103010a00000020050200010000%02x" % int(argv[2]), 0.0)]
-    elif name == "raw" and len(argv) > 2:
-        telegrams = [(argv[2], 0.0)]
-    elif name in SEQUENCES:
-        telegrams = SEQUENCES[name]
-    elif name in KEYS:
-        telegrams = [(key(KEYS[name]), 0.0)]
-    else:
-        print("ml-cmd: unknown command %r" % argv[1], file=sys.stderr)
-        return 2
-
     try:
+        if argv[1] == "watch":
+            return watch()
+        telegrams = telegrams_for(argv[1:])
+        if telegrams is None:
+            print("ml-cmd: unknown command %r" % argv[1], file=sys.stderr)
+            return 2
         for telegram, pause in telegrams:
             send(telegram)
             time.sleep(pause)

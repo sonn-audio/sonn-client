@@ -137,6 +137,7 @@ reach back in.
       "channels": 2,
       "level": 0.31,
       "signal": "present",
+      "playing": { "state": "playing", "disc": 3, "track": 2, "position": 12.4 },
       "clock_rtt_ms": 1.21
     }
   ],
@@ -285,6 +286,11 @@ server decides whether that means the zone should switch to it.
 selects this input, and the hook turns that into whatever the hardware understands — a MasterLink
 telegram for a BeoSound 9000, a relay, an IR blast. Without it the chain deadlocks: the input produces
 no audio until it is switched on, and nothing switches it on because nothing asked.
+
+`playing` is what the player on that input says it does, from a hook that is kept running as
+`<hook> watch` (see the README). `state` is `playing`, `paused` or `stopped`; `track` is left out
+while a changer moves to another disc, and `position` (seconds, at the moment of the report) when it
+is not known. A change is reported at once instead of on the next poll.
 
 Support for this role is not in the upstream Rust library yet. It lives in our fork
 (`sonn-audio/sendspin-rs`, branch `feat/source-v1`) as one self-contained commit so it can go upstream
