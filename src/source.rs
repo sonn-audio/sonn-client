@@ -212,6 +212,7 @@ pub async fn run(
     let mut levels = source.levels();
     let mut source_status = source.status();
     report(&source_status.borrow(), &status);
+    let mut streaming = false;
 
     let session = source.run_outbound(&url, Some(RECONNECT_DELAY));
     tokio::pin!(session);
@@ -235,6 +236,14 @@ pub async fn run(
             }
             Ok(()) = source_status.changed() => {
                 report(&source_status.borrow(), &status);
+                let was = streaming;
+                streaming = source_status.borrow().connection == ConnectionState::Streaming;
+                // The card is closed, so nobody knows any more whether something sounds. What was
+                // last said would be said again to every server that connects.
+                if was && !streaming && policy.forget() {
+                    reporter.report(SourceSignal::Absent);
+                    status.set_signal(0.0, signal_name(policy.signal()));
+                }
             }
             Ok(()) = settings_rx.changed() => {
                 policy.update(*settings_rx.borrow_and_update());
@@ -282,6 +291,15 @@ impl SignalPolicy {
 
     fn signal(&self) -> SourceSignal {
         self.signal
+    }
+
+    /// Start over, for an input that is no longer listened to. True when it had a signal.
+    fn forget(&mut self) -> bool {
+        let had = self.signal == SourceSignal::Present;
+        self.signal = SourceSignal::Absent;
+        self.settled = false;
+        self.candidate = None;
+        had
     }
 
     /// Feed one measurement. Returns a signal only when the server needs to hear about it.
@@ -441,6 +459,16 @@ mod tests {
         assert_eq!(policy.observe(0.9), None);
         assert_eq!(policy.observe(0.9), Some(SourceSignal::Present));
         assert_eq!(policy.observe(0.9), None, "and not again");
+    }
+
+    #[test]
+    fn an_input_that_is_no_longer_listened_to_has_no_signal_until_it_is_measured_again() {
+        let mut policy = policy(60_000);
+        assert_eq!(policy.observe(0.9), Some(SourceSignal::Present));
+        assert!(policy.forget());
+        assert_eq!(policy.signal(), SourceSignal::Absent);
+        assert!(!policy.forget(), "said once");
+        assert_eq!(policy.observe(0.9), Some(SourceSignal::Present), "at once");
     }
 
     #[test]
