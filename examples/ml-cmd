@@ -47,10 +47,11 @@ KEYS = {
 
 # What a link room sends to start the CD player and ask for its sound, then to end it.
 SEQUENCES = {
+    # Is the master there, then: connect me to the CD, with its sound. Connected this way it takes the
+    # keys for the CD, digits included; a longer form of the request left the digits to the radio.
     "start": [
-        ("c103010b000000450d01028d0002010001000000030200", 0.3),
-        ("c103010b000000300002", 0.3),
-        ("c103010b000000080001", 0.0),
+        ("c103010b0000000403030a0100", 0.2),
+        ("c103010b000000450701028d0002010000", 0.0),
     ],
     # A link room does not switch the master off, it lets go of it; the player then parks its
     # arm at the first disc and goes to standby by itself. The standby key is not taken from the
@@ -58,14 +59,24 @@ SEQUENCES = {
     "standby": [("c103010a000000110001", 0.0)],
 }
 
+# There is one key on the bus, and who changes what a master plays has to hold it. It is asked of
+# everyone, and whoever has it hands it over.
+KEY_REQUEST = "8003010b0000005c010101"
+KEY_TAKEN = "%02x03010a0000005c010401"  # thanks to the one that gave it; 80 when nobody had it
+KEY_GIVEN = "%02x0301140000005c010201"  # to the one that asks for it
+LOCK, ASKED, GIVEN, TAKEN = 0x5C, 1, 2, 4
+OURSELVES, EVERYONE = 0x03, 0x80
+
 CMSPAR = 0o10000000000  # stick parity: with PARODD the parity bit is 1 (mark), without it 0 (space)
 MARK, SPACE, ODD = "mark", "space", "odd"
 
 SEND_LIMIT = 4.0  # seconds; a telegram takes some 30 ms
 ECHO_LIMIT = 0.3  # seconds before a telegram we sent must have been heard back
+# What the player says to a telegram of ours, by the kind of both.
+ANSWERS = {0x04: 0x04, 0x45: 0x44, 0x5C: 0x5C, 0x0D: 0x87, 0x11: 0x11}
 READ_LIMIT = 7.0  # seconds; a disc is read in 1 to 5
 ANSWER_TIME = 0.6  # seconds; until then the player may still tell about the disc before
-START_REST = 3.0  # seconds after a start; a digit sooner than some 2 goes to A.TAPE instead
+KEY_LIMIT = 0.5  # seconds to hand over the key on the bus
 ON_LIMIT = 2.5  # seconds after a start; a player that is still not on by then hangs
 PARK_TIME = 5.0  # seconds after letting go before the player can be started anew
 EMPTY_READS = 20  # in a row, before the interface counts as gone
@@ -237,9 +248,8 @@ def telegrams_for(words):
     if name == "stop" and os.environ.get("ML_STOP_KEY") != "1":
         name = "standby"
     if name == "disc" and len(words) > 1 and words[1] in list("123456"):
-        # A digit as a forwarded key for the audio product picks the disc outright; as a plain
-        # Beo4 key the player ignores it, with or without SELECT in front.
-        return [("c103010a00000020050200010000%02x" % int(words[1]), 0.0)]
+        # A key for the CD, as next is. As a key for the audio master it picks a radio station.
+        return [(key(int(words[1])), 0.0)]
     if name == "raw" and len(words) > 1:
         return [(words[1], 0.0)]
     if name in SEQUENCES:
@@ -258,8 +268,10 @@ def watch():
 
     def came_out(hex_telegram):
         wanted, until = framed(hex_telegram) + b"\x00", time.monotonic() + ECHO_LIMIT
+        answer = ANSWERS.get(bytes.fromhex(hex_telegram)[7])
         while time.monotonic() < until:
-            if wanted in bytes(recent):
+            # Our own words can come back spoilt while the player understood them; then it answers.
+            if wanted in bytes(recent) or answer in answers:
                 return True
             time.sleep(0.01)
         return False
@@ -271,19 +283,67 @@ def watch():
         also keep adding bytes of its own after such a clash; the player ignores everything from
         then on, until the port has been closed and opened.
         """
-        for attempt in range(3):
-            if attempt == 2:
-                renew.set()
-                while renew.is_set():
-                    time.sleep(0.02)
-            del recent[:]
-            send(hex_telegram)
-            if came_out(hex_telegram):
-                return
-            time.sleep(0.1)
-        give_up()
+        # A write that hangs would swallow this telegram and all that follow.
+        guard = threading.Timer(SEND_LIMIT, give_up)
+        guard.start()
+        try:
+            for attempt in range(3):
+                if attempt == 2:
+                    renew.set()
+                    while renew.is_set():
+                        time.sleep(0.02)
+                del recent[:]
+                answers.clear()
+                send(hex_telegram)
+                if came_out(hex_telegram):
+                    return
+                time.sleep(0.1)
+            # Bits get lost on the way back to us. As long as anything is heard the interface works,
+            # and starting anew would only lose the commands still waiting.
+            if not recent:
+                give_up()
+        finally:
+            guard.cancel()
 
     waiting = collections.deque()
+    answers = collections.deque(maxlen=20)  # the kinds of telegram heard since we last sent
+    # Who gave us the key on the bus, and who asks us for it.
+    givers, askers, held = collections.deque(), collections.deque(), threading.Event()
+
+    def hear_key(telegram):
+        """What others say about the key on the bus."""
+        to, who, step = telegram[0], telegram[1], telegram[9]
+        if telegram[7] != LOCK or who == OURSELVES:
+            return
+        if step == ASKED and to in (EVERYONE, OURSELVES):
+            askers.append(who)
+        elif step == GIVEN and to == OURSELVES:
+            givers.append(who)
+        elif step == TAKEN:
+            held.clear()
+
+    def pass_key():
+        """Hand the key to who asks for it."""
+        while askers:
+            who = askers.popleft()
+            if held.is_set():
+                send_surely(KEY_GIVEN % who)
+                held.clear()
+
+    def take_key():
+        """Have the key on the bus. When nobody has it, as after we were started anew, it is ours."""
+        if held.is_set():
+            return
+        for _ in range(2):
+            givers.clear()
+            send_surely(KEY_REQUEST)
+            until = time.monotonic() + KEY_LIMIT
+            while time.monotonic() < until and not givers:
+                time.sleep(0.01)
+            if givers:
+                break
+        send_surely(KEY_TAKEN % (givers.popleft() if givers else EVERYONE))
+        held.set()
 
     def read_commands():
         for line in sys.stdin:
@@ -294,14 +354,10 @@ def watch():
     def send_all(telegrams, name):
         for telegram, pause in telegrams:
             player.sent(name, time.monotonic())
-            # A write that hangs would swallow this command and all that follow.
-            guard = threading.Timer(SEND_LIMIT, give_up)
-            guard.start()
             send_surely(telegram)
-            guard.cancel()
             time.sleep(pause)
 
-    def settle(least=ANSWER_TIME):
+    def settle():
         """Wait for the disc to be read: a key before that can throw the player off the CD.
 
         True when it is read, False when the player is told to stop meanwhile, None when it is not
@@ -311,7 +367,8 @@ def watch():
         while time.monotonic() - begun < READ_LIMIT:
             if any(telegrams_for(words) == SEQUENCES["standby"] for words in list(waiting)):
                 return False
-            if time.monotonic() - begun > least:
+            pass_key()
+            if time.monotonic() - begun > ANSWER_TIME:
                 if player.reads():
                     return True
                 if player.state == "stopped" and time.monotonic() - begun > ON_LIMIT:
@@ -329,8 +386,9 @@ def watch():
             if attempt:
                 send_all(SEQUENCES["standby"], "standby")
                 time.sleep(PARK_TIME)
+            take_key()
             send_all(SEQUENCES["start"], "start")
-            settled = settle(START_REST)
+            settled = settle()
             if settled is not None:
                 return settled
         print("ml-cmd: the player does not start", file=sys.stderr, flush=True)
@@ -340,6 +398,7 @@ def watch():
         try:
             while True:
                 if not waiting:
+                    pass_key()
                     time.sleep(0.02)
                     continue
                 words = waiting.popleft()
@@ -356,9 +415,15 @@ def watch():
                 # Several discs in a row: the last one is meant.
                 if words[0] == "disc" and any(later[0] == "disc" for later in list(waiting)):
                     continue
+                if words[0] == "disc" and player.disc == int(words[1]):
+                    # The digit of the disc that is in already means its next track.
+                    if player.state != "paused":
+                        continue
+                    telegrams = telegrams_for(["play"])
                 send_all(telegrams, words[0])
-                if words[0] == "disc" and settle() is None and player.state == "stopped":
-                    # It went off the CD instead. Once more, unless another disc is asked by now.
+                if words[0] == "disc" and settle() is not False and player.disc != int(words[1]):
+                    # It took no notice, as when it lost the connection. Connected anew it does; an
+                    # empty place is passed over then too.
                     if wake() and not any(later[0] == "disc" for later in list(waiting)):
                         send_all(telegrams, words[0])
                         settle()
@@ -398,6 +463,9 @@ def watch():
         last = now
         telegrams, data = split(data)
         for telegram in telegrams:
+            if telegram[1] != OURSELVES:
+                answers.append(telegram[7])
+            hear_key(telegram)
             if player.hear(telegram, now):
                 print(player.line(now), flush=True)
 
