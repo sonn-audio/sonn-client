@@ -1,3 +1,10 @@
+## [1.13.1](https://github.com/sonn-audio/sonn-client/compare/v1.13.0...v1.13.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* **player:** a sound card that stutters no longer leaves the room silent ([6ae0708](https://github.com/sonn-audio/sonn-client/commit/6ae070841873cd0b301452c981b9d2f9cc1d996e)), closes [#3](https://github.com/sonn-audio/sonn-client/issues/3)
+
 # [1.13.0](https://github.com/sonn-audio/sonn-client/compare/v1.12.0...v1.13.0) (2026-12-30)
 
 
