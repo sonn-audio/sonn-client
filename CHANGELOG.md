@@ -1,3 +1,20 @@
+# [1.12.0](https://github.com/sonn-audio/sonn-client/compare/v1.11.1...v1.12.0) (2026-12-30)
+
+
+### Bug Fixes
+
+* **attach:** a device claimed on another server goes there, without a restart ([a61419a](https://github.com/sonn-audio/sonn-client/commit/a61419a1f44914637a6a006c3c5c264fbe86baf8))
+* **attach:** a server that restarts no longer stops everything on the device ([da9a791](https://github.com/sonn-audio/sonn-client/commit/da9a79101bb9c659d58f11905dfd1cca7d35004c))
+* **devices:** the sound cards are opened for listing only when one came or went ([6d26e59](https://github.com/sonn-audio/sonn-client/commit/6d26e5935fb22b485490a602db39e6c3a2170377))
+* **examples:** ml-cmd no longer loses a player that hangs or a disc chosen too soon ([5151752](https://github.com/sonn-audio/sonn-client/commit/51517524188edff8583b7ada124af6cc120cf0e7))
+* **examples:** the BeoSound 9000 goes to the disc that is asked for ([136d3ac](https://github.com/sonn-audio/sonn-client/commit/136d3ac404351df42a3c90e2d2c2660dc4c8ddee))
+* **source:** a control hook that cannot send says so and starts again ([d68b3ae](https://github.com/sonn-audio/sonn-client/commit/d68b3aea1a28f871cd229c7dfe7fe4939eaca458))
+
+
+### Features
+
+* **source:** a control hook can keep listening and tell what its player does ([975f682](https://github.com/sonn-audio/sonn-client/commit/975f6826cca0bc6b8a745dfba77bdd47144c80da))
+
 ## [1.11.1](https://github.com/sonn-audio/sonn-client/compare/v1.11.0...v1.11.1) (2026-12-19)
 
 
