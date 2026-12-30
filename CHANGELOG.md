@@ -1,3 +1,17 @@
+# [1.13.0](https://github.com/sonn-audio/sonn-client/compare/v1.12.0...v1.13.0) (2026-12-30)
+
+
+### Bug Fixes
+
+* **examples:** a player that was switched off no longer seems to play on ([d28053e](https://github.com/sonn-audio/sonn-client/commit/d28053e89f1ec1dbcbd9a33bacc960d68d74ff50))
+* **source:** an input that is no longer listened to has no signal ([30be7ac](https://github.com/sonn-audio/sonn-client/commit/30be7acc4cc3d0f81dcfd39892765458199761c5))
+
+
+### Features
+
+* **examples:** ml-cmd puts titles on the display of the player ([c5edad5](https://github.com/sonn-audio/sonn-client/commit/c5edad5e9315b0274db926250aedf2e1b1e62714))
+* **examples:** ml-cmd sets the clock of the player right every hour ([98fa6e9](https://github.com/sonn-audio/sonn-client/commit/98fa6e9675640cb05108502d7c664d210bfd32d4))
+
 # [1.12.0](https://github.com/sonn-audio/sonn-client/compare/v1.11.1...v1.12.0) (2026-12-30)
 
 
