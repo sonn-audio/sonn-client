@@ -79,6 +79,7 @@ ANSWER_TIME = 0.6  # seconds; until then the player may still tell about the dis
 KEY_LIMIT = 0.5  # seconds to hand over the key on the bus
 ON_LIMIT = 2.5  # seconds after a start; a player that is still not on by then hangs
 PARK_TIME = 5.0  # seconds after letting go before the player can be started anew
+OFF_LIMIT = 10.0  # seconds after letting go in which the player says that it is off
 EMPTY_READS = 20  # in a row, before the interface counts as gone
 
 
@@ -394,6 +395,19 @@ def watch():
         print("ml-cmd: the player does not start", file=sys.stderr, flush=True)
         return True
 
+    def see_off():
+        """Wait for the player to say that it is off, and take it to be when that gets lost.
+
+        It says so once. Without that it would play on for whoever asks, for as long as it is off.
+        """
+        until = time.monotonic() + OFF_LIMIT
+        while player.state != "stopped" and time.monotonic() < until and not waiting:
+            pass_key()
+            time.sleep(0.02)
+        now = time.monotonic()
+        if player.state is not None and player.set("stopped", None, None, now):
+            print(player.line(now), flush=True)
+
     def commands():
         try:
             while True:
@@ -421,6 +435,9 @@ def watch():
                         continue
                     telegrams = telegrams_for(["play"])
                 send_all(telegrams, words[0])
+                if telegrams == SEQUENCES["standby"]:
+                    see_off()
+                    continue
                 if words[0] == "disc" and settle() is not False and player.disc != int(words[1]):
                     # It took no notice, as when it lost the connection. Connected anew it does; an
                     # empty place is passed over then too.
