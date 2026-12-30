@@ -5,6 +5,7 @@
     ml-cmd start           switch the CD player on and have it play to the link
     ml-cmd standby         switch it off (what "stop" means from sonn-client)
     ml-cmd disc <1-6>      choose a disc
+    ml-cmd text <words>    put words on its display while the CD plays, passing by when they are long
     ml-cmd raw <hex>       any telegram, without checksum and without the closing 00
     ml-cmd watch           keep listening: the commands above as lines on stdin, and on stdout a
                            line of JSON whenever the player goes to another disc or track, pauses
@@ -29,6 +30,7 @@ import sys
 import termios
 import threading
 import time
+import unicodedata
 
 PORT = os.environ.get(
     "ML_PORT", "/dev/serial/by-id/usb-1a86_USB_Single_Serial_576D098182-if00"
@@ -80,11 +82,39 @@ KEY_LIMIT = 0.5  # seconds to hand over the key on the bus
 ON_LIMIT = 2.5  # seconds after a start; a player that is still not on by then hangs
 PARK_TIME = 5.0  # seconds after letting go before the player can be started anew
 OFF_LIMIT = 10.0  # seconds after letting go in which the player says that it is off
+GLASS = 12  # characters on the display
+TEXT_LIMIT = 60  # characters; more takes longer to pass by than anybody looks
+TEXT_STAYS = 2  # times, a second apart, that words that fit are written; then they stay
+TRACK_SEEN = 3.0  # seconds that the display shows a new track before the words take its place
+TEXT_STEP = 0.6  # seconds for each place that longer ones move up
 EMPTY_READS = 20  # in a row, before the interface counts as gone
 
 
 def key(code):
     return "c103010a0000000d0201%02x%02x" % (SOURCE, code)
+
+
+def views(text):
+    """What the display shows one after the other, each with the seconds it stays there."""
+    # It knows capitals and no accents.
+    text = text.replace("\u2019", "'").replace("\u2013", "-").replace("\u00df", "ss")
+    text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
+    text = " ".join(text.upper().split())[:TEXT_LIMIT].strip()
+    if not text:
+        return []
+    if len(text) <= GLASS:
+        return [(text.center(GLASS), 1.0)] * TEXT_STAYS
+    last = len(text) - GLASS
+    # What it ends with stays until the next track, so that is the beginning.
+    return [
+        (text[at : at + GLASS], 1.5 if at in (0, last) else TEXT_STEP) for at in range(last + 1)
+    ] + [(text[:GLASS], 1.0)]
+
+
+def on_glass(view):
+    """The telegrams for one view: the display takes it from the source center, in two."""
+    return ["83c2012c00%02x0006110003%02x010000%s" % (SOURCE, part, view.encode("ascii").hex())
+            for part in (1, 2)]
 
 
 def open_port(parity):
@@ -251,6 +281,13 @@ def telegrams_for(words):
     if name == "disc" and len(words) > 1 and words[1] in list("123456"):
         # A key for the CD, as next is. As a key for the audio master it picks a radio station.
         return [(key(int(words[1])), 0.0)]
+    if name == "text" and len(words) > 1:
+        shown = views(" ".join(words[1:]))
+        return [
+            (telegram, stay if part else 0.0)
+            for view, stay in shown
+            for part, telegram in enumerate(on_glass(view))
+        ]
     if name == "raw" and len(words) > 1:
         return [(words[1], 0.0)]
     if name in SEQUENCES:
@@ -395,6 +432,26 @@ def watch():
         print("ml-cmd: the player does not start", file=sys.stderr, flush=True)
         return True
 
+    def write_text(telegrams):
+        """Put words on the display, for as long as this track plays and nothing else is asked."""
+        plays = ("playing", player.disc, player.track)
+
+        def still(until):
+            while True:
+                if waiting or (player.state, player.disc, player.track) != plays:
+                    return False
+                if time.monotonic() >= until:
+                    return True
+                pass_key()
+                time.sleep(0.02)
+
+        until = player.since + TRACK_SEEN
+        for telegram, stay in telegrams:
+            if not still(until):
+                return
+            send_surely(telegram)
+            until = time.monotonic() + stay
+
     def see_off():
         """Wait for the player to say that it is off, and take it to be when that gets lost.
 
@@ -419,6 +476,9 @@ def watch():
                 telegrams = telegrams_for(words)
                 if telegrams is None:
                     print("ml-cmd: unknown command %r" % " ".join(words), file=sys.stderr, flush=True)
+                    continue
+                if words[0] == "text":
+                    write_text(telegrams)
                     continue
                 if telegrams == SEQUENCES["start"]:
                     wake()

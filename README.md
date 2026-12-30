@@ -201,8 +201,8 @@ an IR blast. Without it the chain deadlocks — the input makes no audio until i
 turns it on because nothing asked.
 
 The hook is called as `<hook> <command> [args]`: `start` and `stop` when a zone takes and leaves
-the input, `play`, `pause`, `next` and `previous` from the zone's transport, and `disc <n>` from a
-remote's disc keys.
+the input, `play`, `pause`, `next` and `previous` from the zone's transport, `disc <n>` from a
+remote's disc keys, and `text <title>` for the display of a changer when the server knows its disc.
 
 A hook that also knows what the player does can be kept running: it is started once as
 `<hook> watch`, reads the same commands as lines from stdin, and prints a line of JSON when it
