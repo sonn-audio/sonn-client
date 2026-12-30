@@ -211,7 +211,7 @@ That is how a button pressed on the player itself reaches the server. A hook tha
 `watch` should exit with 2, and is then run once for every command.
 
 [`examples/ml-cmd`](examples/ml-cmd) is such a hook for a BeoSound 9000 on a MasterLink interface:
-one Python file that does both.
+one Python file that does both, and sets the clock of the player right every hour.
 
 ## Beoremote One
 

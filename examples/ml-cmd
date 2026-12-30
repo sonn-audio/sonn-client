@@ -20,12 +20,14 @@ a track starts, and left out for a track that was on before we listened.
     ML_PORT     serial port of the MasterLink interface (default: the MDT USB adapter)
     ML_SOURCE   source byte a key is sent for (default 0x8d, the CD player)
     ML_STOP_KEY=1  make "stop" the stop key alone, leaving the player on
+    ML_CLOCK=0  leave the clock of the player alone; "watch" sets it right every hour otherwise
     ML_LISTEN   seconds to print what the bus says afterwards, for checking a setup
 """
 import collections
 import json
 import os
 import select
+import subprocess
 import sys
 import termios
 import threading
@@ -87,6 +89,9 @@ TEXT_LIMIT = 60  # characters; more takes longer to pass by than anybody looks
 TEXT_STAYS = 2  # times, a second apart, that words that fit are written; then they stay
 TRACK_SEEN = 3.0  # seconds that the display shows a new track before the words take its place
 TEXT_STEP = 0.6  # seconds for each place that longer ones move up
+CLOCK_FIRST = 5.0  # seconds after the start
+CLOCK_EVERY = 3600.0  # seconds; the player knows no summer time, and forgets the time without mains
+CLOCK_RETRY = 60.0  # seconds, as long as this machine does not know the time itself
 EMPTY_READS = 20  # in a row, before the interface counts as gone
 
 
@@ -115,6 +120,22 @@ def on_glass(view):
     """The telegrams for one view: the display takes it from the source center, in two."""
     return ["83c2012c00%02x0006110003%02x010000%s" % (SOURCE, part, view.encode("ascii").hex())
             for part in (1, 2)]
+
+
+def clock_telegram(now):
+    """The time, as the products on the link tell it each other; 06 is the weight the player gives its own."""
+    parts = (now.tm_hour, now.tm_min, now.tm_sec, 0, now.tm_mday, now.tm_mon, now.tm_year % 100)
+    return "80c20114000000400b0b0a0003" + "".join("%02d" % part for part in parts) + "06"
+
+
+def knows_time():
+    """Whether this machine has its time from the network, and not from before it was switched off."""
+    try:
+        asked = subprocess.run(["timedatectl", "show", "-p", "NTPSynchronized", "--value"],
+                               capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return asked.stdout.strip() == "yes"
 
 
 def open_port(parity):
@@ -465,10 +486,27 @@ def watch():
         if player.state is not None and player.set("stopped", None, None, now):
             print(player.line(now), flush=True)
 
+    def set_clock():
+        """Tell the player the time. Returns the seconds until the next time."""
+        if not knows_time():
+            return CLOCK_RETRY
+        guard = threading.Timer(SEND_LIMIT, give_up)
+        guard.start()
+        try:
+            send(clock_telegram(time.localtime()))
+        finally:
+            guard.cancel()
+        return CLOCK_EVERY
+
     def commands():
+        clock_at = time.monotonic() + CLOCK_FIRST
+        if os.environ.get("ML_CLOCK") == "0":
+            clock_at = float("inf")
         try:
             while True:
                 if not waiting:
+                    if time.monotonic() >= clock_at:
+                        clock_at = time.monotonic() + set_clock()
                     pass_key()
                     time.sleep(0.02)
                     continue
