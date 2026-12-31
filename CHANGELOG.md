@@ -1,3 +1,10 @@
+## [1.13.3](https://github.com/sonn-audio/sonn-client/compare/v1.13.2...v1.13.3) (2026-12-31)
+
+
+### Bug Fixes
+
+* **player:** the default sound device on Linux plays again ([d1b4c9b](https://github.com/sonn-audio/sonn-client/commit/d1b4c9b1c9314013b80bc85696398f6c5674d06d)), closes [#3](https://github.com/sonn-audio/sonn-client/issues/3)
+
 ## [1.13.2](https://github.com/sonn-audio/sonn-client/compare/v1.13.1...v1.13.2) (2026-12-31)
 
 
