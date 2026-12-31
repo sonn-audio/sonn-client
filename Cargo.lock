@@ -2126,7 +2126,7 @@ checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 [[package]]
 name = "sendspin"
 version = "0.3.6"
-source = "git+https://github.com/sonn-audio/sendspin-rs.git?branch=sonn#1ef6c3d23c681c22a12b6a0f4f73187bde9ceade"
+source = "git+https://github.com/sonn-audio/sendspin-rs.git?branch=sonn#82c57e9ccee253741c444e6b20a939467ef8ce97"
 dependencies = [
  "aes-gcm 0.11.0",
  "alsa",
@@ -2160,7 +2160,7 @@ dependencies = [
 [[package]]
 name = "sendspin-proto"
 version = "0.3.6"
-source = "git+https://github.com/sonn-audio/sendspin-rs.git?branch=sonn#1ef6c3d23c681c22a12b6a0f4f73187bde9ceade"
+source = "git+https://github.com/sonn-audio/sendspin-rs.git?branch=sonn#82c57e9ccee253741c444e6b20a939467ef8ce97"
 dependencies = [
  "aes-gcm 0.11.0",
  "base64",
