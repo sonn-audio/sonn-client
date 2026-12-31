@@ -1,3 +1,10 @@
+## [1.13.2](https://github.com/sonn-audio/sonn-client/compare/v1.13.1...v1.13.2) (2026-12-31)
+
+
+### Bug Fixes
+
+* **player:** after a stall the music goes on without a rasp ([250a116](https://github.com/sonn-audio/sonn-client/commit/250a1161a357a657955c2e869deb71ccd384c417))
+
 ## [1.13.1](https://github.com/sonn-audio/sonn-client/compare/v1.13.0...v1.13.1) (2026-12-30)
 
 
