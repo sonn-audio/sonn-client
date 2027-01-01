@@ -278,6 +278,13 @@ pub struct PlayerStatusReport {
     /// What the sound card was given of the current stream, against what the server sent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delivered: Option<DeliveredReport>,
+    /// How much slower the sound card runs than the server's clock, in parts per billion. Negative
+    /// for one that runs fast.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub card_drift_ppb: Option<i64>,
+    /// How much later than its timestamp the audio sounds, in microseconds. Negative when early.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sync_error_us: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
 }

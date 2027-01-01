@@ -310,6 +310,8 @@ fn report(from: &PlayerStatus, to: &PlayerHandle) {
         missing: delivered.missing,
         jumps: delivered.jumps,
     }));
+    let timing = from.timing.unwrap_or_default();
+    to.set_timing(timing.drift_ppb, timing.error_us);
     match &from.format {
         Some(format) => to.set_format(
             codec_name(format.codec),

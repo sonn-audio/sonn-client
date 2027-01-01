@@ -35,6 +35,8 @@ struct PlayerSnapshot {
     clock_rtt_ms: Option<f64>,
     clock_quality: Option<String>,
     delivered: Option<DeliveredReport>,
+    card_drift_ppb: Option<i64>,
+    sync_error_us: Option<i64>,
     last_error: Option<String>,
 }
 
@@ -54,6 +56,8 @@ impl PlayerSnapshot {
             clock_rtt_ms: None,
             clock_quality: None,
             delivered: None,
+            card_drift_ppb: None,
+            sync_error_us: None,
             last_error: None,
         }
     }
@@ -320,6 +324,8 @@ impl Registry {
                 clock_rtt_ms: snapshot.clock_rtt_ms,
                 clock_quality: snapshot.clock_quality.clone(),
                 delivered: snapshot.delivered,
+                card_drift_ppb: snapshot.card_drift_ppb,
+                sync_error_us: snapshot.sync_error_us,
                 last_error: snapshot.last_error.clone(),
             })
             .collect();
@@ -424,6 +430,13 @@ impl PlayerHandle {
 
     pub fn set_delivered(&self, delivered: Option<DeliveredReport>) {
         self.update(|snapshot| snapshot.delivered = delivered);
+    }
+
+    pub fn set_timing(&self, card_drift_ppb: Option<i64>, sync_error_us: Option<i64>) {
+        self.update(|snapshot| {
+            snapshot.card_drift_ppb = card_drift_ppb;
+            snapshot.sync_error_us = sync_error_us;
+        });
     }
 
     /// The id the server sees this player connect under.
