@@ -1,3 +1,10 @@
+# [1.15.0](https://github.com/sonn-audio/sonn-client/compare/v1.14.0...v1.15.0) (2027-01-01)
+
+
+### Features
+
+* **player:** no samples are left out any more where a room plays on its own ([a75e25f](https://github.com/sonn-audio/sonn-client/commit/a75e25f7116e47b2f7abcdadc90455e68c855fe2))
+
 # [1.14.0](https://github.com/sonn-audio/sonn-client/compare/v1.13.3...v1.14.0) (2027-01-01)
 
 
