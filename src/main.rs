@@ -126,6 +126,7 @@ async fn run() -> Result<()> {
         config_path.display()
     );
     sendspin_keys::init(&config_path);
+    bluetooth::init(&config_path);
     let identity = identity::collect();
     let hooks = Arc::new(hooks::HookRunner::new(
         config.device_id.clone(),

@@ -20,6 +20,7 @@
 //! advertising until it is factory reset, which cost an evening once.
 
 mod decode;
+mod departures;
 mod endpoint;
 mod metadata;
 mod transport;
@@ -27,7 +28,7 @@ mod transport;
 use crate::models::DesiredBluetooth;
 use crate::status::Registry;
 use anyhow::{Context, Result};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
@@ -35,6 +36,7 @@ use zbus::names::OwnedInterfaceName;
 use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue};
 use zbus::{interface, proxy, Connection};
 
+pub use departures::init;
 pub use endpoint::A2dpEndpoint;
 pub use metadata::{NowPlaying, PlayerControl};
 
@@ -418,9 +420,11 @@ async fn serve(
     // being read is not read twice.
     let mut reading: Option<OwnedObjectPath> = None;
     let mut streaming: Option<Streaming> = None;
-    // When each phone was last asked for its audio, so it is asked at most once in a while.
-    let mut asked: std::collections::HashMap<String, std::time::Instant> =
-        std::collections::HashMap::new();
+    let mut reach = Reach {
+        called: HashMap::new(),
+        had_audio: HashSet::new(),
+        departures: departures::Departures::open(),
+    };
     let mut last_bytes = 0u64;
     // The phone's slider, as last seen. Absolute volume arrives as a property on the transport, and
     // it is the one thing B&O put real work into on this path: a phone whose volume does nothing is
@@ -470,7 +474,7 @@ async fn serve(
                 .await;
                 follow_volume(&connection, &endpoint, config, volume_tx, &mut last_volume).await;
                 let mut report =
-                    inspect(&connection, &adapter, config, &endpoint, &mut asked).await;
+                    inspect(&connection, &adapter, config, &endpoint, &mut reach).await;
                 let stream = StreamReport {
                     packets: counters.packets.load(std::sync::atomic::Ordering::Relaxed),
                     frames: counters.frames(),
@@ -683,13 +687,22 @@ fn start_source(config: &BluetoothConfig, sample_rate: u32, channels: u8) -> Res
     })
 }
 
+/// What is remembered about each phone, to know when to reach for it and when to leave it alone.
+struct Reach {
+    /// When each phone that is not connected was last called.
+    called: HashMap<String, std::time::Instant>,
+    /// Who has sent audio, or was asked for it, since they connected.
+    had_audio: HashSet<String>,
+    departures: departures::Departures,
+}
+
 /// What the adapter and the phones around it are doing.
 async fn inspect(
     connection: &Connection,
     adapter: &AdapterProxy<'_>,
     config: &BluetoothConfig,
     endpoint: &A2dpEndpoint,
-    asked: &mut std::collections::HashMap<String, std::time::Instant>,
+    reach: &mut Reach,
 ) -> BluetoothStatus {
     let mut report = BluetoothStatus {
         enabled: true,
@@ -703,6 +716,13 @@ async fn inspect(
     let streaming = endpoint.streaming_address().await;
     match managed_objects(connection).await {
         Ok(objects) => {
+            let here: Vec<String> = objects
+                .values()
+                .filter_map(|interfaces| interface(interfaces, "org.bluez.Device1"))
+                .filter(|properties| bool_property(properties, "Connected").unwrap_or(false))
+                .filter_map(|properties| string_property(properties, "Address"))
+                .collect();
+            reach.departures.update(&here);
             for (path, interfaces) in objects {
                 let Some(properties) = interface(&interfaces, "org.bluez.Device1") else {
                     continue;
@@ -725,20 +745,33 @@ async fn inspect(
                 // is exactly what "it is not stable" means. A B&O box calls its last phone; so does
                 // this. It is a paired, trusted device and the call costs nothing when it is out of
                 // range or busy.
-                if !connected && due(asked, &path) {
-                    asked.insert(path.as_str().to_string(), std::time::Instant::now());
-                    call(connection, &path).await;
+                //
+                // Unless the phone hung up itself. Then somebody pressed "disconnect", and calling
+                // it back a minute later is taking their phone away from them. It is left alone
+                // until it connects again.
+                let address = string_property(properties, "Address").unwrap_or_default();
+                if !connected {
+                    reach.had_audio.remove(&address);
+                    if !reach.departures.left(&address) && due(&reach.called, &address) {
+                        reach
+                            .called
+                            .insert(address.clone(), std::time::Instant::now());
+                        call(connection, &path).await;
+                    }
                 }
                 // A phone that is here but not sending is one whose audio session went with a
                 // restart of this process: the link survives, the A2DP session does not, and iOS
-                // does not rebuild it by itself. So it is asked -- but rarely.
+                // does not rebuild it by itself. So it is asked, once.
                 //
-                // Rarely, because a phone that simply is not playing anything answers this happily
-                // and goes on not playing anything, and because iOS drops the profile again straight
-                // afterwards, which looks exactly like a phone that needs asking. Asking every poll
-                // turned into a speaker tugging at someone's sleeve three times a second.
-                if connected && streaming.is_none() && due(asked, &path) {
-                    asked.insert(path.as_str().to_string(), std::time::Instant::now());
+                // Once, because a phone that simply is not playing anything answers this happily
+                // and goes on not playing anything, and because a phone that had its audio here and
+                // took it away did so on purpose, with the link still up.
+                if streaming.as_deref() == Some(address.as_str()) {
+                    reach.had_audio.insert(address.clone());
+                } else if connected
+                    && streaming.is_none()
+                    && reach.had_audio.insert(address.clone())
+                {
                     reconnect_audio(connection, &path).await;
                 }
                 // A paired phone is trusted, which is what makes it reconnect on its own. Without
@@ -748,7 +781,6 @@ async fn inspect(
                 if !bool_property(properties, "Trusted").unwrap_or(false) {
                     trust(connection, &path).await;
                 }
-                let address = string_property(properties, "Address").unwrap_or_default();
                 report.devices.push(PairedPhone {
                     name: string_property(properties, "Alias")
                         .or_else(|| string_property(properties, "Name"))
@@ -774,13 +806,10 @@ async fn inspect(
 /// How long to leave a phone alone between calls.
 const RECONNECT_COOLDOWN: Duration = Duration::from_secs(60);
 
-/// Whether this phone may be reached for again.
-fn due(
-    asked: &std::collections::HashMap<String, std::time::Instant>,
-    path: &OwnedObjectPath,
-) -> bool {
-    asked
-        .get(path.as_str())
+/// Whether this phone may be called again.
+fn due(called: &HashMap<String, std::time::Instant>, address: &str) -> bool {
+    called
+        .get(address)
         .is_none_or(|last| last.elapsed() >= RECONNECT_COOLDOWN)
 }
 

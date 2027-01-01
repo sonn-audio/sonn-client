@@ -236,6 +236,9 @@ someone sees in their phone's list is "Kitchen". The audio arrives as SBC, is de
 up as an ordinary source — which is why nothing downstream knows or cares that a room's music came
 from a phone. What the phone says it is playing, and where its volume slider is, come along with it.
 
+A phone that was out of range is called back. One that was disconnected on the phone itself is left
+alone until it connects again. Bluetooth is off for a room until it is switched on in Sonn.
+
 Two things are worth knowing before deploying it next to a remote. One radio serves both, and a
 Beoremote One holds its connection open the whole time, which measurably starves the audio (83-94% of
 real time arriving, against 99-100% with the remote gone) — so the remote stands aside while a phone
