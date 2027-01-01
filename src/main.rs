@@ -232,6 +232,7 @@ async fn run() -> Result<()> {
                 statuses: statuses.clone(),
                 fallback_volume_hook: config.volume_hook.clone(),
                 server_base_url: api.base_url().to_string(),
+                api: api.clone(),
                 device_id: config.device_id.clone(),
                 bluetooth_commands: bluetooth_commands.clone(),
             },
@@ -965,11 +966,19 @@ async fn run_bluetooth(name: Option<String>, window: Option<String>) -> Result<(
     // because the module takes one, and reading the phone's slider is still worth seeing in the log.
     let (volume_tx, mut volume_rx) = tokio::sync::mpsc::channel(4);
     tokio::spawn(async move { while volume_rx.recv().await.is_some() {} });
+    // Nowhere to show a picture here; say that it came.
+    let (covers, mut found) = tokio::sync::mpsc::channel::<bluetooth::Cover>(2);
+    tokio::spawn(async move {
+        while let Some(cover) = found.recv().await {
+            println!("cover: {} bytes", cover.jpeg.len());
+        }
+    });
     let radio = tokio::spawn(bluetooth::run(
         config,
         statuses.clone(),
         receiver,
         volume_tx,
+        covers,
     ));
     // Open the window straight away: a command line that has to be told twice is a worse tool.
     let _ = commands.send(bluetooth::Command::Discoverable).await;

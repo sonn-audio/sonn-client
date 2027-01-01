@@ -234,17 +234,16 @@ sudo sonn-client pair-remote        # then put the remote into pairing mode
 A phone pairs with the room rather than with a box: the adapter takes the zone's name, so what
 someone sees in their phone's list is "Kitchen". The audio arrives as SBC, is decoded here, and goes
 up as an ordinary source — which is why nothing downstream knows or cares that a room's music came
-from a phone. What the phone says it is playing, and where its volume slider is, come along with it.
+from a phone. What the phone says it is playing, where its volume slider is, and the cover of the
+track come along with it.
 
 A phone that was out of range is called back. One that was disconnected on the phone itself is left
 alone until it connects again. Bluetooth is off for a room until it is switched on in Sonn.
 
-Two things are worth knowing before deploying it next to a remote. One radio serves both, and a
+One thing is worth knowing before deploying it next to a remote. One radio serves both, and a
 Beoremote One holds its connection open the whole time, which measurably starves the audio (83-94% of
 real time arriving, against 99-100% with the remote gone) — so the remote stands aside while a phone
-plays and is called back the moment it stops. And artwork does not travel: a phone offers cover art
-over a separate OBEX channel that BlueZ has no client for, so the room shows title, artist and album
-but no picture.
+plays and is called back the moment it stops.
 
 ## Updates
 
@@ -255,7 +254,6 @@ It waits for the music to stop before replacing itself.
 
 - Transport keys from the room back to a phone over AVRCP: the client end is built, the server does
   not yet queue them.
-- Cover art over Bluetooth, which needs an AVRCP controller and an OBEX client of our own.
 - Optional Opus/FLAC on the way up from a source, for a wifi-only device on a long haul.
 
-Both are sketched in [docs/PROTOCOL.md](docs/PROTOCOL.md#roadmap-on-the-device).
+These are sketched in [docs/PROTOCOL.md](docs/PROTOCOL.md#roadmap-on-the-device).

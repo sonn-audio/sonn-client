@@ -83,6 +83,8 @@ pub struct SupervisorContext {
     /// Base URL of the server we registered with, for the parts of the beoremote bridge that talk
     /// HTTP rather than Sendspin.
     pub server_base_url: String,
+    /// Where a phone's covers are handed in; they are too large for the status posts.
+    pub api: crate::server_api::ServerApi,
     /// This device's own id, which the Bluetooth input's client id is derived from when the server
     /// names none.
     pub device_id: String,
@@ -523,8 +525,20 @@ fn reconcile_bluetooth(
     // window is open, without either being dropped.
     let (commands, receiver) = mpsc::channel(8);
     let volume_tx = volume_tx.clone();
+    let (covers, mut found) = mpsc::channel::<bluetooth::Cover>(2);
+    let api = ctx.api.clone();
+    let device_id = ctx.device_id.clone();
+    // Ends by itself: the other end of the channel goes with the radio.
+    tokio::spawn(async move {
+        while let Some(cover) = found.recv().await {
+            if let Err(err) = api.post_cover(&device_id, &cover).await {
+                // A server from before covers answers 404 to each.
+                debug!("bluetooth: the cover did not reach the server: {err:#}");
+            }
+        }
+    });
     let handle = tokio::spawn(async move {
-        bluetooth::run(config, statuses, receiver, volume_tx).await;
+        bluetooth::run(config, statuses, receiver, volume_tx, covers).await;
     });
     ctx.bluetooth_commands.set(Some(commands));
     *running = Some(RunningBluetooth { key, handle });

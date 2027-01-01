@@ -7,9 +7,8 @@
 //! commands, so a phone behaves like any other source in the room.
 //!
 //! What a phone sends is entirely up to it. Title and artist are near-universal, album usually,
-//! duration and position often -- an iPhone sends both -- and artwork essentially never: AVRCP can
-//! carry cover art since 1.6, over a separate OBEX channel, and iOS does not offer it. So the room
-//! shows what there is, and a cover has to be found from the names rather than asked for.
+//! duration and position often -- an iPhone sends both. The cover comes as a handle only, and the
+//! picture behind it over a connection of its own: see `cover`.
 
 use anyhow::{Context, Result};
 use tracing::debug;
@@ -50,6 +49,11 @@ pub struct NowPlaying {
     pub position_ms: Option<u32>,
     /// `playing`, `paused` or `stopped`, as AVRCP spells it.
     pub status: Option<String>,
+    /// The phone it is about, and its cover: what the picture is fetched with, not for the server.
+    #[serde(skip)]
+    pub address: Option<String>,
+    #[serde(skip)]
+    pub cover_handle: Option<String>,
 }
 
 impl NowPlaying {
@@ -87,6 +91,7 @@ impl PlayerControl {
 /// Read what the connected phone is playing.
 pub async fn now_playing(connection: &Connection) -> Option<NowPlaying> {
     let path = player_path(connection).await?;
+    let address = address_of(&path);
     let player = MediaPlayerProxy::builder(connection)
         .path(path)
         .ok()?
@@ -97,12 +102,14 @@ pub async fn now_playing(connection: &Connection) -> Option<NowPlaying> {
     let mut playing = NowPlaying {
         status: player.status().await.ok(),
         position_ms: player.position().await.ok(),
+        address,
         ..Default::default()
     };
     if let Ok(track) = player.track().await {
         playing.title = string_property(&track, "Title");
         playing.artist = string_property(&track, "Artist");
         playing.album = string_property(&track, "Album");
+        playing.cover_handle = string_property(&track, "ImgHandle");
         playing.duration_ms = track
             .get("Duration")
             .and_then(|value| u32::try_from(value.clone()).ok());
@@ -144,9 +151,25 @@ async fn player_path(connection: &Connection) -> Option<OwnedObjectPath> {
         .map(|(path, _)| path)
 }
 
+/// The address of the phone a player belongs to, which BlueZ puts in the player's path.
+fn address_of(player: &OwnedObjectPath) -> Option<String> {
+    let device = player
+        .as_str()
+        .split('/')
+        .find_map(|part| part.strip_prefix("dev_"))?;
+    Some(device.replace('_', ":"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_player_says_which_phone_it_is_on() {
+        let path = OwnedObjectPath::try_from("/org/bluez/hci0/dev_80_B9_89_03_20_C7/player0")
+            .expect("path");
+        assert_eq!(address_of(&path).as_deref(), Some("80:B9:89:03:20:C7"));
+    }
 
     #[test]
     fn the_keys_are_the_names_the_rest_of_the_system_uses() {

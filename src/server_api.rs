@@ -4,8 +4,10 @@
 //! Both return the same thing -- the server's desired state for this device -- so a config change
 //! made in the UI lands on the next poll without the server having to reach back in.
 
+use crate::bluetooth::Cover;
 use crate::models::{ClientRegisterRequest, ClientStatusRequest, DesiredConfig};
 use anyhow::{Context, Result};
+use base64::Engine;
 
 /// What a status post came back with.
 pub enum StatusOutcome {
@@ -23,6 +25,7 @@ pub struct ServerApi {
     register_path: String,
     status_path: String,
     logs_path: String,
+    cover_path: String,
     client: Client,
 }
 
@@ -32,7 +35,8 @@ impl ServerApi {
             base_url: base_url.trim_end_matches('/').to_string(),
             register_path: register_path.to_string(),
             status_path: status_path.to_string(),
-            logs_path: logs_path_for(status_path),
+            logs_path: beside_status(status_path, "logs"),
+            cover_path: beside_status(status_path, "cover"),
             client: Client::builder()
                 // Bounded so a server that accepts the connection and then stalls cannot wedge the
                 // status loop: a missed poll is retried, a hung one never is.
@@ -72,6 +76,30 @@ impl ServerApi {
             .context("post logs")?
             .error_for_status()
             .context("logs response status")?;
+        Ok(())
+    }
+
+    /// Hand over the cover of what the phone plays, once per track.
+    pub async fn post_cover(&self, device_id: &str, cover: &Cover) -> Result<()> {
+        let url = format!(
+            "{}{}",
+            self.base_url,
+            self.cover_path.replace("{device_id}", device_id)
+        );
+        self.client
+            .post(url)
+            .json(&serde_json::json!({
+                "title": cover.title,
+                "artist": cover.artist,
+                "album": cover.album,
+                "mime": "image/jpeg",
+                "data": base64::engine::general_purpose::STANDARD.encode(&cover.jpeg),
+            }))
+            .send()
+            .await
+            .context("post cover")?
+            .error_for_status()
+            .context("cover response status")?;
         Ok(())
     }
 
@@ -128,30 +156,30 @@ impl ServerApi {
     }
 }
 
-/// Where the logs go, given where the status posts go.
+/// Where the logs and the covers go, given where the status posts go.
 ///
 /// Derived rather than discovered: the route sits beside status on the same server, and a device
 /// that has found a server old enough not to have it gets a 404 it can log. A status path in an
 /// unexpected shape falls back to the standard route rather than inventing one.
-fn logs_path_for(status_path: &str) -> String {
+fn beside_status(status_path: &str, name: &str) -> String {
     match status_path.strip_suffix("/status") {
-        Some(base) => format!("{base}/logs"),
-        None => "/api/sonnclients/{device_id}/logs".to_string(),
+        Some(base) => format!("{base}/{name}"),
+        None => format!("/api/sonnclients/{{device_id}}/{name}"),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::logs_path_for;
+    use super::beside_status;
 
     #[test]
     fn logs_sit_beside_status() {
         assert_eq!(
-            logs_path_for("/api/sonnclients/{device_id}/status"),
+            beside_status("/api/sonnclients/{device_id}/status", "logs"),
             "/api/sonnclients/{device_id}/logs"
         );
         assert_eq!(
-            logs_path_for("/custom/prefix/sonnclients/{device_id}/status"),
+            beside_status("/custom/prefix/sonnclients/{device_id}/status", "logs"),
             "/custom/prefix/sonnclients/{device_id}/logs"
         );
     }
@@ -159,7 +187,7 @@ mod tests {
     #[test]
     fn an_unexpected_status_path_falls_back_to_the_standard_route() {
         assert_eq!(
-            logs_path_for("/api/sonnclients/{device_id}/report"),
+            beside_status("/api/sonnclients/{device_id}/report", "logs"),
             "/api/sonnclients/{device_id}/logs"
         );
     }

@@ -161,6 +161,17 @@ Device `state` is a roll-up: `streaming` beats `connected` beats `connecting`, a
 reported when *every* player is in error. A device with one dead card and one playing room is not
 broken.
 
+## `POST /api/sonnclients/{device_id}/cover`
+
+The cover of what a phone plays over Bluetooth, sent once per track beside the status posts, which are
+too frequent to carry a picture. `title`, `artist` and `album` are those of `bluetooth.now_playing`:
+they say which track it belongs to, since either of the two can arrive first. A server without this
+route answers 404, which the client only logs.
+
+```json
+{ "title": "Jolene", "artist": "Dolly Parton", "album": "Jolene", "mime": "image/jpeg", "data": "<base64>" }
+```
+
 ## Desired state (the reply to both calls)
 
 ```json

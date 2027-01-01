@@ -14,11 +14,13 @@
 //! audio          org.bluez.MediaEndpoint1      we advertise a sink; bluez hands us a transport
 //! the stream     org.bluez.MediaTransport1     Acquire() gives a socket carrying RTP/SBC
 //! metadata       org.bluez.MediaPlayer1        AVRCP: what is playing, and the keys back
+//! covers         (not bluez)                   the phone itself, over OBEX -- see `cover`
 //! ```
 //!
 //! Deliberately *not* here: restarting bluetoothd. A remote whose link is cut that way stops
 //! advertising until it is factory reset, which cost an evening once.
 
+mod cover;
 mod decode;
 mod departures;
 mod endpoint;
@@ -36,6 +38,7 @@ use zbus::names::OwnedInterfaceName;
 use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue};
 use zbus::{interface, proxy, Connection};
 
+pub use cover::Cover;
 pub use departures::init;
 pub use endpoint::A2dpEndpoint;
 pub use metadata::{NowPlaying, PlayerControl};
@@ -365,9 +368,10 @@ pub async fn run(
     statuses: Registry,
     mut commands: mpsc::Receiver<Command>,
     volume_tx: mpsc::Sender<crate::supervisor::VolumeRequest>,
+    covers: mpsc::Sender<Cover>,
 ) {
     loop {
-        match serve(&config, &statuses, &mut commands, &volume_tx).await {
+        match serve(&config, &statuses, &mut commands, &volume_tx, &covers).await {
             Ok(()) => {
                 info!("bluetooth: stopped");
                 return;
@@ -392,6 +396,7 @@ async fn serve(
     statuses: &Registry,
     commands: &mut mpsc::Receiver<Command>,
     volume_tx: &mpsc::Sender<crate::supervisor::VolumeRequest>,
+    covers: &mpsc::Sender<Cover>,
 ) -> Result<()> {
     let connection = Connection::system()
         .await
@@ -425,6 +430,7 @@ async fn serve(
         had_audio: HashSet::new(),
         departures: departures::Departures::open(),
     };
+    let mut covers = cover::Covers::new(covers.clone());
     let mut last_bytes = 0u64;
     // The phone's slider, as last seen. Absolute volume arrives as a property on the transport, and
     // it is the one thing B&O put real work into on this path: a phone whose volume does nothing is
@@ -491,6 +497,7 @@ async fn serve(
                     );
                     last_bytes = stream.bytes;
                 }
+                covers.follow(report.now_playing.as_ref());
                 report.stream = Some(stream);
                 statuses.set_bluetooth(Some(report));
             }
