@@ -10,7 +10,7 @@
 //! agreed with the server it was written against and with nothing else, which is exactly the kind
 //! of fault that stays invisible until there is another implementation to test against.
 
-use crate::models::{DesiredPlayer, VolumeControl};
+use crate::models::{DeliveredReport, DesiredPlayer, VolumeControl};
 use crate::status::{PlayerHandle, STATE_CONNECTED, STATE_CONNECTING, STATE_IDLE, STATE_STREAMING};
 use anyhow::{anyhow, Result};
 use sendspin::audio::devices::{find_device, output_rates};
@@ -302,6 +302,14 @@ fn report(from: &PlayerStatus, to: &PlayerHandle) {
     to.set_volume(from.volume, from.muted);
     // The server may set the delay over Sendspin as well; what is reported is what is in effect.
     to.set_static_delay(from.output_delay_ms);
+    to.set_delivered(from.delivered.map(|delivered| DeliveredReport {
+        samples: delivered.samples,
+        altered: delivered.altered,
+        dropped: delivered.dropped,
+        repeated: delivered.repeated,
+        missing: delivered.missing,
+        jumps: delivered.jumps,
+    }));
     match &from.format {
         Some(format) => to.set_format(
             codec_name(format.codec),

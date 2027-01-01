@@ -275,8 +275,26 @@ pub struct PlayerStatusReport {
     pub clock_rtt_ms: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clock_quality: Option<String>,
+    /// What the sound card was given of the current stream, against what the server sent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delivered: Option<DeliveredReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+}
+
+/// Counted in samples since the stream began or was cleared. See `sendspin::audio::Delivered`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct DeliveredReport {
+    pub samples: u64,
+    /// Not the value they arrived with: software volume, or a card with fewer bits.
+    pub altered: u64,
+    /// Left out, or played twice, to keep time with the other rooms.
+    pub dropped: u64,
+    pub repeated: u64,
+    /// Silence where the stream had run dry.
+    pub missing: u64,
+    /// Times playback moved to another place in the stream at once.
+    pub jumps: u64,
 }
 
 /// The server's desired state for this device. Returned by both register and status, so every poll

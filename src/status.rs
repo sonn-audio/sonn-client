@@ -5,8 +5,8 @@
 //! a lock is only ever held for a field assignment, never across an await.
 
 use crate::models::{
-    BeoremoteStatusReport, ComponentStatus, PairingStatusReport, PlayerStatusReport, PlayingReport,
-    SourceStatusReport,
+    BeoremoteStatusReport, ComponentStatus, DeliveredReport, PairingStatusReport,
+    PlayerStatusReport, PlayingReport, SourceStatusReport,
 };
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -34,6 +34,7 @@ struct PlayerSnapshot {
     sendspin_id: Option<String>,
     clock_rtt_ms: Option<f64>,
     clock_quality: Option<String>,
+    delivered: Option<DeliveredReport>,
     last_error: Option<String>,
 }
 
@@ -52,6 +53,7 @@ impl PlayerSnapshot {
             sendspin_id: None,
             clock_rtt_ms: None,
             clock_quality: None,
+            delivered: None,
             last_error: None,
         }
     }
@@ -317,6 +319,7 @@ impl Registry {
                 sendspin_id: snapshot.sendspin_id.clone(),
                 clock_rtt_ms: snapshot.clock_rtt_ms,
                 clock_quality: snapshot.clock_quality.clone(),
+                delivered: snapshot.delivered,
                 last_error: snapshot.last_error.clone(),
             })
             .collect();
@@ -417,6 +420,10 @@ impl PlayerHandle {
 
     pub fn set_static_delay(&self, delay_ms: u16) {
         self.update(|snapshot| snapshot.static_delay_ms = delay_ms);
+    }
+
+    pub fn set_delivered(&self, delivered: Option<DeliveredReport>) {
+        self.update(|snapshot| snapshot.delivered = delivered);
     }
 
     /// The id the server sees this player connect under.
