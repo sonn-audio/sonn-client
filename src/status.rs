@@ -36,6 +36,7 @@ struct PlayerSnapshot {
     clock_quality: Option<String>,
     delivered: Option<DeliveredReport>,
     card_drift_ppb: Option<i64>,
+    card_drift_readings: Option<u32>,
     sync_error_us: Option<i64>,
     last_error: Option<String>,
 }
@@ -57,6 +58,7 @@ impl PlayerSnapshot {
             clock_quality: None,
             delivered: None,
             card_drift_ppb: None,
+            card_drift_readings: None,
             sync_error_us: None,
             last_error: None,
         }
@@ -325,6 +327,7 @@ impl Registry {
                 clock_quality: snapshot.clock_quality.clone(),
                 delivered: snapshot.delivered,
                 card_drift_ppb: snapshot.card_drift_ppb,
+                card_drift_readings: snapshot.card_drift_readings,
                 sync_error_us: snapshot.sync_error_us,
                 last_error: snapshot.last_error.clone(),
             })
@@ -432,9 +435,11 @@ impl PlayerHandle {
         self.update(|snapshot| snapshot.delivered = delivered);
     }
 
-    pub fn set_timing(&self, card_drift_ppb: Option<i64>, sync_error_us: Option<i64>) {
+    /// The drift comes with the number of readings it was taken over.
+    pub fn set_timing(&self, card_drift: Option<(i64, u32)>, sync_error_us: Option<i64>) {
         self.update(|snapshot| {
-            snapshot.card_drift_ppb = card_drift_ppb;
+            snapshot.card_drift_ppb = card_drift.map(|(ppb, _)| ppb);
+            snapshot.card_drift_readings = card_drift.map(|(_, readings)| readings);
             snapshot.sync_error_us = sync_error_us;
         });
     }

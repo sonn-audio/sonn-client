@@ -282,6 +282,9 @@ pub struct PlayerStatusReport {
     /// for one that runs fast.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub card_drift_ppb: Option<i64>,
+    /// How many readings of five seconds that was taken over. More say it more exactly.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub card_drift_readings: Option<u32>,
     /// How much later than its timestamp the audio sounds, in microseconds. Negative when early.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sync_error_us: Option<i64>,

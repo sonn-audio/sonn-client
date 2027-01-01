@@ -311,7 +311,10 @@ fn report(from: &PlayerStatus, to: &PlayerHandle) {
         jumps: delivered.jumps,
     }));
     let timing = from.timing.unwrap_or_default();
-    to.set_timing(timing.drift_ppb, timing.error_us);
+    to.set_timing(
+        timing.drift_ppb.map(|ppb| (ppb, timing.readings)),
+        timing.error_us,
+    );
     match &from.format {
         Some(format) => to.set_format(
             codec_name(format.codec),
