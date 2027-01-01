@@ -1,3 +1,10 @@
+## [1.15.1](https://github.com/sonn-audio/sonn-client/compare/v1.15.0...v1.15.1) (2027-01-01)
+
+
+### Bug Fixes
+
+* **player:** no samples left out or repeated after the sound card changes rate ([0add137](https://github.com/sonn-audio/sonn-client/commit/0add1377947e475ac8dfd1c8ca497b5fbc7e0ffb))
+
 # [1.15.0](https://github.com/sonn-audio/sonn-client/compare/v1.14.0...v1.15.0) (2027-01-01)
 
 
