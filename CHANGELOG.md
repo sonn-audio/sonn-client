@@ -1,3 +1,10 @@
+# [1.14.0](https://github.com/sonn-audio/sonn-client/compare/v1.13.3...v1.14.0) (2027-01-01)
+
+
+### Features
+
+* **player:** tells the server whether the sound card got every sample as it was sent ([a294611](https://github.com/sonn-audio/sonn-client/commit/a29461119e5e45bc646beabea29091da175565a2))
+
 ## [1.13.3](https://github.com/sonn-audio/sonn-client/compare/v1.13.2...v1.13.3) (2026-12-31)
 
 
