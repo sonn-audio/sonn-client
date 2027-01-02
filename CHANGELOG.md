@@ -1,3 +1,15 @@
+# [1.16.0](https://github.com/sonn-audio/sonn-client/compare/v1.15.1...v1.16.0) (2027-01-02)
+
+
+### Bug Fixes
+
+* **bluetooth:** a phone that was disconnected on purpose is not called back ([#4](https://github.com/sonn-audio/sonn-client/issues/4)) ([9edbd47](https://github.com/sonn-audio/sonn-client/commit/9edbd475f98f0daf8ac953d070d94d4490b37ce4))
+
+
+### Features
+
+* **bluetooth:** the cover of what a phone plays comes along, from the phone itself ([a650289](https://github.com/sonn-audio/sonn-client/commit/a6502892c9916ed39187df8fe27944e7f0d3f1fa))
+
 ## [1.15.1](https://github.com/sonn-audio/sonn-client/compare/v1.15.0...v1.15.1) (2027-01-01)
 
 
