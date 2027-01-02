@@ -1,3 +1,10 @@
+# [1.17.0](https://github.com/sonn-audio/sonn-client/compare/v1.16.0...v1.17.0) (2027-01-02)
+
+
+### Features
+
+* **player:** several rooms can share one sound card, each on its own channels ([ad0aabe](https://github.com/sonn-audio/sonn-client/commit/ad0aabe24dc81442739a5579d2146bb7200686d0))
+
 # [1.16.0](https://github.com/sonn-audio/sonn-client/compare/v1.15.1...v1.16.0) (2027-01-02)
 
 
