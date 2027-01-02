@@ -14,10 +14,12 @@ use crate::models::{DeliveredReport, DesiredPlayer, VolumeControl};
 use crate::status::{PlayerHandle, STATE_CONNECTED, STATE_CONNECTING, STATE_IDLE, STATE_STREAMING};
 use anyhow::{anyhow, Result};
 use sendspin::audio::devices::{find_device, output_rates};
-use sendspin::audio::Codec;
+use sendspin::audio::{Codec, RoomChannels, SharedCard, SharedOutput};
 use sendspin::hooks::Hooks;
 use sendspin::player::{CodecOffer, ConnectionState, Player, PlayerConfig, PlayerStatus};
 use sendspin::protocol::messages::AudioFormatSpec;
+use std::collections::HashMap;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 use tokio::sync::watch;
 use tracing::{info, warn};
@@ -26,6 +28,8 @@ use tracing::{info, warn};
 const DEFAULT_VOLUME: u8 = 100;
 /// Channels to assume when a format is pinned without naming them. Stereo, like everything else.
 const DEFAULT_CHANNELS: u8 = 2;
+/// The rate of a shared card when the server names none: that of CDs and most streaming.
+const DEFAULT_SHARED_RATE: u32 = 44_100;
 /// How long to wait before dialling again. The crate doubles this up to a minute.
 const RECONNECT_DELAY: Duration = Duration::from_secs(2);
 
@@ -52,6 +56,57 @@ impl LiveSettings {
     }
 }
 
+/// The sound cards that several speakers play on, so that they find the same one.
+#[derive(Default)]
+pub struct SharedCards {
+    cards: HashMap<(String, u32), Weak<SharedCard>>,
+}
+
+impl SharedCards {
+    /// The place of this speaker on its card, or nothing when it has the card to itself.
+    fn place(&mut self, desired: &DesiredPlayer) -> Result<Option<SharedOutput>> {
+        let Some(channels) = room_channels(desired.output_channels.as_deref())? else {
+            return Ok(None);
+        };
+        let id = desired.output.as_deref().map(str::trim).unwrap_or_default();
+        if id.is_empty() {
+            return Err(anyhow!("output_channels needs a sound card to be named"));
+        }
+        let rate = desired.sample_rate.unwrap_or(DEFAULT_SHARED_RATE);
+        self.cards.retain(|_, card| card.strong_count() > 0);
+        let key = (id.to_string(), rate);
+        let card = match self.cards.get(&key).and_then(Weak::upgrade) {
+            Some(card) => card,
+            None => {
+                let device =
+                    find_device(id).map_err(|err| anyhow!("sound card {}: {}", id, err))?;
+                let card = SharedCard::new(device, rate);
+                self.cards.insert(key, Arc::downgrade(&card));
+                card
+            }
+        };
+        Ok(Some(SharedOutput { card, channels }))
+    }
+}
+
+/// The channels as the server counts them, from one, to those of the card.
+fn room_channels(channels: Option<&[u16]>) -> Result<Option<RoomChannels>> {
+    match channels {
+        None | Some([]) => Ok(None),
+        Some(&[channel]) if channel > 0 => Ok(Some(RoomChannels::Mono(channel - 1))),
+        Some(&[left, right]) if left > 0 && right > 0 && left != right => {
+            Ok(Some(RoomChannels::Stereo {
+                left: left - 1,
+                right: right - 1,
+            }))
+        }
+        Some(other) => Err(anyhow!(
+            "output_channels {:?} is not one or two channels",
+            other
+        )),
+    }
+}
+
 /// What this build can decode, for the capabilities this device reports to its server.
 pub fn supported_codecs() -> Vec<String> {
     let mut codecs: Vec<String> = Vec::new();
@@ -74,10 +129,14 @@ pub fn build(
     name: String,
     fallback_hook: Option<&str>,
     settings: &LiveSettings,
+    cards: &mut SharedCards,
 ) -> Result<(Player, String)> {
     let mut config = PlayerConfig::new(desired.client_id.clone(), name);
 
-    if let Some(id) = desired
+    config.shared = cards.place(desired)?;
+    if let Some(shared) = &config.shared {
+        config.rates = vec![shared.card.sample_rate()];
+    } else if let Some(id) = desired
         .output
         .as_deref()
         .map(str::trim)
@@ -98,7 +157,16 @@ pub fn build(
         config.codecs = codecs;
     }
 
-    let control = desired.volume_control();
+    let control = match desired.volume_control() {
+        // The mixer of a card turns every room on it.
+        VolumeControl::Alsa | VolumeControl::Auto if config.shared.is_some() => {
+            match desired.volume_hook.is_some() {
+                true => VolumeControl::Hook,
+                false => VolumeControl::Software,
+            }
+        }
+        control => control,
+    };
     // A hook is a deliberate act, so it wins over a mixer we merely found.
     let hook = match control {
         VolumeControl::Software | VolumeControl::Alsa => None,
@@ -384,6 +452,22 @@ mod tests {
         assert_eq!(pinned.bit_depth, 24);
         assert_eq!(pinned.channels, DEFAULT_CHANNELS);
         assert_eq!(pinned.codec, "pcm");
+    }
+
+    #[test]
+    fn channels_count_from_one_and_come_as_one_or_two() {
+        assert_eq!(room_channels(None).unwrap(), None);
+        assert_eq!(
+            room_channels(Some(&[3, 4])).unwrap(),
+            Some(RoomChannels::Stereo { left: 2, right: 3 })
+        );
+        assert_eq!(
+            room_channels(Some(&[7])).unwrap(),
+            Some(RoomChannels::Mono(6))
+        );
+        for wrong in [&[0][..], &[0, 1], &[2, 2], &[1, 2, 3]] {
+            assert!(room_channels(Some(wrong)).is_err(), "{wrong:?}");
+        }
     }
 
     #[cfg(target_os = "linux")]

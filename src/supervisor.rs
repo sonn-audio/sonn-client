@@ -15,7 +15,7 @@ use crate::beoremote::{self, BeoremoteConfig};
 use crate::bluetooth::{self, BluetoothConfig};
 use crate::components;
 use crate::models::{DesiredConfig, DesiredPlayer, DesiredSource};
-use crate::player::{self, LiveSettings};
+use crate::player::{self, LiveSettings, SharedCards};
 use crate::source::{self, SignalSettings};
 use crate::status::Registry;
 use crate::update;
@@ -100,6 +100,7 @@ pub async fn run(
     mut stop_rx: watch::Receiver<bool>,
 ) {
     let mut players: HashMap<String, RunningPlayer> = HashMap::new();
+    let mut cards = SharedCards::default();
     let mut sources: HashMap<String, RunningSource> = HashMap::new();
     let mut beoremote: Option<RunningBeoremote> = None;
     let mut bluetooth: Option<RunningBluetooth> = None;
@@ -115,7 +116,7 @@ pub async fn run(
         }
         let desired = desired_rx.borrow_and_update().clone();
         reconcile_components(&desired, &ctx, &mut component_key).await;
-        reconcile_players(&desired, &mut players, &ctx).await;
+        reconcile_players(&desired, &mut players, &mut cards, &ctx).await;
         reconcile_sources(&desired, &mut sources, &ctx).await;
         reconcile_adapter_name(&desired, &mut adapter_name);
         reconcile_beoremote(&desired, &mut beoremote, &ctx, &volume_tx);
@@ -154,6 +155,7 @@ pub async fn run(
 async fn reconcile_players(
     desired: &DesiredConfig,
     running: &mut HashMap<String, RunningPlayer>,
+    cards: &mut SharedCards,
     ctx: &SupervisorContext,
 ) {
     let Some(url) = sendspin_url(desired) else {
@@ -226,6 +228,7 @@ async fn reconcile_players(
             name.clone(),
             ctx.fallback_volume_hook.as_deref(),
             &settings,
+            cards,
         );
         let session = match built {
             Ok((session, sendspin_id)) => {

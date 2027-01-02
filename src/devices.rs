@@ -16,7 +16,8 @@
 use crate::models::OutputDeviceInfo;
 use anyhow::Result;
 use cpal::traits::{DeviceTrait, HostTrait};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Mutex, PoisonError};
 use tracing::debug;
 
 /// Rates worth naming in a picker.
@@ -31,6 +32,30 @@ const STANDARD_RATES: [u32; 12] = [
 
 /// ALSA's discard device. Enumerated on every Linux box, useful to nobody picking a speaker.
 const NULL_DEVICE_SUFFIX: &str = ":null";
+
+/// What the cards said they can do while nobody was playing through them.
+///
+/// A card in use does not answer, and the channels and rates a room can choose from should not
+/// disappear because another room on that card has music on.
+static KNOWN: Mutex<Option<HashMap<String, Formats>>> = Mutex::new(None);
+
+/// The channel count and the sample rates of a card.
+type Formats = (Option<u16>, Vec<u32>);
+
+/// What a card says now, or what it said before when it is in use.
+fn known_formats(
+    known: &mut HashMap<String, Formats>,
+    key: String,
+    now: Option<Formats>,
+) -> Formats {
+    match now {
+        Some(formats) => {
+            known.insert(key, formats.clone());
+            formats
+        }
+        None => known.get(&key).cloned().unwrap_or_default(),
+    }
+}
 
 /// Every output this machine can play through, ranked for a picker.
 pub fn list_output_devices() -> Result<Vec<OutputDeviceInfo>> {
@@ -130,7 +155,7 @@ fn list_devices(direction: Direction) -> Vec<OutputDeviceInfo> {
             // A card someone is already playing through. `hw:` devices are exclusive, so this is the
             // normal state of the very card this client was given -- and dropping it from the listing
             // makes the server report the speaker it is using as "not currently connected". It is
-            // reported without its formats rather than not at all.
+            // reported with the formats it had before rather than not at all.
             let mut in_use = false;
             let configs: Vec<_> = match configs {
                 Ok(configs) => configs,
@@ -172,12 +197,24 @@ fn list_devices(direction: Direction) -> Vec<OutputDeviceInfo> {
                 .description()
                 .map(|description| description.name().to_string())
                 .unwrap_or_else(|_| id.clone());
+            let formats = (
+                (channels > 0).then_some(channels),
+                rates.into_iter().collect::<Vec<u32>>(),
+            );
+            let (channels, sample_rates) = known_formats(
+                KNOWN
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get_or_insert_default(),
+                format!("{} {}", direction.label(), id),
+                (!in_use).then_some(formats),
+            );
             results.push(OutputDeviceInfo {
                 is_default: default_id.as_deref() == Some(id.as_str()),
                 id,
                 name,
-                channels: (channels > 0).then_some(channels),
-                sample_rates: rates.into_iter().collect(),
+                channels,
+                sample_rates,
             });
         }
     }
@@ -374,6 +411,16 @@ mod tests {
         // Everything else is a device for the other direction, or no device at all.
         assert!(!is_busy(&"The dmix plugin supports only playback stream"));
         assert!(!is_busy(&"No such file or directory"));
+    }
+
+    #[test]
+    fn a_card_in_use_keeps_the_channels_and_rates_it_had() {
+        let mut known = HashMap::new();
+        let eight = (Some(8), vec![44_100, 48_000]);
+        let key = || "output alsa:hw:CARD=DAC,DEV=0".to_string();
+        assert_eq!(known_formats(&mut known, key(), None), (None, vec![]));
+        known_formats(&mut known, key(), Some(eight.clone()));
+        assert_eq!(known_formats(&mut known, key(), None), eight);
     }
 
     #[test]

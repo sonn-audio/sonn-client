@@ -35,7 +35,7 @@ pub struct OutputDeviceInfo {
 pub struct ClientCapabilities {
     /// Codecs we will accept for the player role, best first.
     pub codecs: Vec<String>,
-    /// How many players (one per sound card) this device can run at once.
+    /// How many players this device can run at once.
     pub max_players: u8,
     /// Named extras this build ships: `source`, `beoremote`, `components`.
     pub features: Vec<String>,
@@ -573,6 +573,12 @@ pub struct DesiredPlayer {
     /// `OutputDeviceInfo::id` to open. Absent/empty means the host default.
     #[serde(default)]
     pub output: Option<String>,
+    /// The channels of the card this speaker plays on, counted from one: two for left and right,
+    /// one for a single speaker that gets both. Absent means the card is this speaker's alone.
+    ///
+    /// Speakers with channels share their card, and with it `sample_rate`: a card has one clock.
+    #[serde(default)]
+    pub output_channels: Option<Vec<u16>>,
     /// False parks the player without unregistering it -- the room stays configured, just silent.
     #[serde(default)]
     pub enabled: Option<bool>,
@@ -639,6 +645,7 @@ impl DesiredPlayer {
             client_id: client_id.to_string(),
             name: None,
             output: None,
+            output_channels: None,
             enabled: None,
             codecs: None,
             sample_rate: None,
@@ -732,11 +739,12 @@ impl DesiredPlayer {
     /// effect after the next reboot is not.
     pub fn restart_key(&self, sendspin_url: &str) -> String {
         format!(
-            "{}|{}|{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+            "{}|{}|{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
             sendspin_url,
             self.client_id,
             self.name.as_deref().unwrap_or_default(),
             self.output.as_deref().unwrap_or_default(),
+            self.output_channels,
             self.codecs,
             self.sample_rate,
             self.bit_depth,
@@ -766,6 +774,10 @@ mod tests {
         for changed in [
             DesiredPlayer {
                 volume_control: Some("alsa".to_string()),
+                ..DesiredPlayer::named("speaker")
+            },
+            DesiredPlayer {
+                output_channels: Some(vec![3, 4]),
                 ..DesiredPlayer::named("speaker")
             },
             DesiredPlayer {

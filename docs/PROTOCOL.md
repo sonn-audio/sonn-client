@@ -78,8 +78,8 @@ replies with the desired state.
   ],
   "capabilities": {
     "codecs": ["flac", "opus", "pcm"],
-    "max_players": 4,
-    "features": ["source", "beoremote", "components"]
+    "max_players": 16,
+    "features": ["source", "beoremote", "bluetooth", "output-channels"]
   },
   "components": [{ "name": "beoremote-bluetoothd", "state": "absent" }]
 }
@@ -184,6 +184,7 @@ route answers 404, which the client only logs.
       "client_id": "sonn-kitchen-pi-9e2f41a7",
       "name": "Kitchen",
       "output": "alsa:hw:CARD=DAC,DEV=0",
+      "output_channels": null,
       "enabled": true,
       "codecs": ["flac", "pcm"],
       "sample_rate": null,
@@ -243,10 +244,15 @@ Semantics the server should count on:
 - **`sendspin_url` absent or empty** — the device stays registered and keeps polling, playing
   nothing. This is the normal state of a freshly installed device, not an error.
 - **`players` is the whole list.** A player that disappears is stopped; one that appears is started.
-  Several players on one device is supported (one per sound card), which is how a Pi with two DACs
-  serves two rooms.
+  Several players on one device is supported, which is how a Pi with two DACs serves two rooms.
+- **`output_channels`** puts several players on one card: `[3, 4]` plays left on channel 3 and right
+  on 4, `[7]` plays both together on channel 7, for a room with one speaker. Counted from one. The
+  client opens the card once, with all its channels, and every player writes to its own; there is no
+  mixer or conversion in between. All of them need channels, and the same `sample_rate` (44.1 kHz
+  when absent), because a card has one clock. Their volume is in software or by `volume_hook`: the
+  card's mixer would turn every room. `null` means the card is that player's alone.
 - **`enabled: false`** parks a player without removing it. The room stays configured, just silent.
-- **Reconnect vs. live.** `output`, `name`, `codecs`, `sample_rate`, `bit_depth`, `channels`,
+- **Reconnect vs. live.** `output`, `output_channels`, `name`, `codecs`, `sample_rate`, `bit_depth`, `channels`,
   `buffer_ms`, `required_lead_time_ms` and `sendspin_url` can only change by reconnecting that
   player, and changing one does exactly that. `volume`, `muted` and `static_delay_ms` are applied to
   the running player.
