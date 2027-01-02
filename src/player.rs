@@ -74,12 +74,12 @@ pub fn build(
     name: String,
     fallback_hook: Option<&str>,
     settings: &LiveSettings,
+    routed_output: Option<&str>,
 ) -> Result<(Player, String)> {
     let mut config = PlayerConfig::new(desired.client_id.clone(), name);
 
-    if let Some(id) = desired
-        .output
-        .as_deref()
+    if let Some(id) = routed_output
+        .or(desired.output.as_deref())
         .map(str::trim)
         .filter(|id| !id.is_empty())
     {
@@ -98,7 +98,23 @@ pub fn build(
         config.codecs = codecs;
     }
 
-    let control = desired.volume_control();
+    let control = if routed_output.is_some() {
+        match desired.volume_control() {
+            VolumeControl::Alsa => {
+                return Err(anyhow!(
+                    "hardware ALSA volume is shared by routed channels; use software volume or a zone-specific hook"
+                ));
+            }
+            VolumeControl::Auto
+                if desired.volume_hook.is_none() && fallback_hook.is_none() =>
+            {
+                VolumeControl::Software
+            }
+            control => control,
+        }
+    } else {
+        desired.volume_control()
+    };
     // A hook is a deliberate act, so it wins over a mixer we merely found.
     let hook = match control {
         VolumeControl::Software | VolumeControl::Alsa => None,
@@ -121,7 +137,10 @@ pub fn build(
     }
 
     #[cfg(target_os = "linux")]
-    if hook.is_none() && matches!(control, VolumeControl::Alsa | VolumeControl::Auto) {
+    if routed_output.is_none()
+        && hook.is_none()
+        && matches!(control, VolumeControl::Alsa | VolumeControl::Auto)
+    {
         config.mixer = open_mixer(desired.output.as_deref(), control, mixer_scale(desired));
     }
 

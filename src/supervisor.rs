@@ -2,8 +2,9 @@
 //!
 //! The status loop drops the server's desired state into a watch channel; this reconciles against it.
 //! A change a live player can absorb -- volume, mute, static delay -- is handed to it. A change it
-//! cannot -- another sound card, another rate, another server -- restarts just that one. Adding a
-//! second room to a device with two DACs starts one task and leaves the other playing.
+//! cannot -- another sound card, another rate, another server, or another channel map -- restarts
+//! just that one. Adding a room on a shared multichannel card starts one task and leaves the others
+//! playing.
 //!
 //! Players and sources each get their **own OS thread** with a current-thread runtime, rather than a
 //! task on the shared pool. cpal's stream handle is not guaranteed to be `Send`, so an audio path
@@ -11,10 +12,11 @@
 //! keeps a device's audio off the same scheduler as its HTTP polling. Everything that crosses between
 //! them is a channel.
 
+use crate::alsa_routing;
 use crate::beoremote::{self, BeoremoteConfig};
 use crate::bluetooth::{self, BluetoothConfig};
 use crate::components;
-use crate::models::{DesiredConfig, DesiredPlayer, DesiredSource};
+use crate::models::{DesiredConfig, DesiredPlayer, DesiredSource, OutputType};
 use crate::player::{self, LiveSettings};
 use crate::source::{self, SignalSettings};
 use crate::status::Registry;
@@ -109,6 +111,7 @@ pub async fn run(
     // something to redo every five seconds.
     let mut component_key = String::new();
 
+    clear_channel_routing();
     loop {
         if *stop_rx.borrow() {
             break;
@@ -145,6 +148,7 @@ pub async fn run(
     stop_bluetooth(&mut bluetooth);
     stop_all_players(&mut players).await;
     stop_all_sources(&mut sources).await;
+    clear_channel_routing();
     ctx.statuses.retain(&[]);
     ctx.statuses.retain_sources(&[]);
 }
@@ -160,6 +164,7 @@ async fn reconcile_players(
         if !running.is_empty() {
             info!("no sendspin endpoint configured; stopping all players");
             stop_all_players(running).await;
+            clear_channel_routing();
             ctx.statuses.retain(&[]);
         }
         return;
@@ -194,6 +199,7 @@ async fn reconcile_players(
         }
     }
 
+    let route_result = alsa_routing::configure(&wanted);
     for player in wanted {
         let settings = LiveSettings::from_desired(player);
 
@@ -203,6 +209,46 @@ async fn reconcile_players(
                 entry.last_pushed = settings.clone();
                 let _ = entry.settings_tx.send(settings);
             }
+            continue;
+        }
+
+        let routed_output = match &route_result {
+            Ok(routes) => routes.get(&player.client_id).map(String::as_str),
+            Err(err)
+                if player.output_channel_routing.is_some()
+                    || player.output_type == Some(OutputType::Mono) =>
+            {
+                let status = ctx.statuses.handle(
+                    &player.client_id,
+                    player.output.clone(),
+                    settings.volume,
+                    settings.muted,
+                    settings.static_delay_ms,
+                );
+                let message = format!("channel routing: {:#}", err);
+                warn!(client_id = %player.client_id, "{message}");
+                status.set_error(message);
+                continue;
+            }
+            Err(_) => None,
+        };
+        if route_result.is_err()
+            && alsa_routing::is_direct_alsa_output(player.output.as_deref())
+            && player.output_channels.is_some_and(|channels| channels > 2)
+        {
+            let status = ctx.statuses.handle(
+                &player.client_id,
+                player.output.clone(),
+                settings.volume,
+                settings.muted,
+                settings.static_delay_ms,
+            );
+            let message = format!(
+                "channel routing: {:#}",
+                route_result.as_ref().expect_err("checked above")
+            );
+            warn!(client_id = %player.client_id, "{message}");
+            status.set_error(message);
             continue;
         }
 
@@ -226,6 +272,7 @@ async fn reconcile_players(
             name.clone(),
             ctx.fallback_volume_hook.as_deref(),
             &settings,
+            routed_output,
         );
         let session = match built {
             Ok((session, sendspin_id)) => {
@@ -683,6 +730,12 @@ async fn join_thread(thread: JoinHandle<()>) {
         .is_err()
     {
         warn!("audio thread did not shut down cleanly");
+    }
+}
+
+fn clear_channel_routing() {
+    if let Err(err) = alsa_routing::configure(&[]) {
+        warn!("could not clear managed ALSA channel routing: {:#}", err);
     }
 }
 

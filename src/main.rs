@@ -8,6 +8,7 @@
 //! one, and no one has to SSH into a Pi to change a setting.
 
 mod alsa_quiet;
+mod alsa_routing;
 mod beoremote;
 mod bluetooth;
 mod components;
@@ -60,7 +61,7 @@ const MAX_STATUS_FAILURES: u32 = 3;
 /// another address has to wait it out.
 const SERVER_GRACE: Duration = Duration::from_secs(120);
 const REGISTER_ATTEMPTS: u32 = 3;
-/// Players one device can run at once, one per sound card. A build limit, not a licence.
+/// Players one device can run at once. A build limit, not a licence.
 const MAX_PLAYERS: u8 = 4;
 /// How long a server that has no client API is left alone. Long enough that it stops filling the
 /// journal, short enough that upgrading that server does not need a visit to the device.
@@ -73,7 +74,12 @@ const DISCOVERY_BACKOFF: Duration = Duration::from_secs(60);
 /// pairing without making the answer a file.
 const DEFAULT_LOG_LINES: usize = 200;
 /// Named extras this build ships, so the server can offer the matching configuration.
-const FEATURES: [&str; 3] = ["source", "beoremote", "bluetooth"];
+const FEATURES: [&str; 4] = [
+    "source",
+    "beoremote",
+    "bluetooth",
+    "channel-routing",
+];
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -102,7 +108,7 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Some("--version") | Some("-V") => {
-            println!("sonn-client {}", env!("CARGO_PKG_VERSION"));
+            println!("sonn-client (test-pius){}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
         Some("devices") => devices::print_devices(),

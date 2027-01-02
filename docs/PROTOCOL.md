@@ -79,7 +79,7 @@ replies with the desired state.
   "capabilities": {
     "codecs": ["flac", "opus", "pcm"],
     "max_players": 4,
-    "features": ["source", "beoremote", "components"]
+    "features": ["source", "beoremote", "components", "channel-routing"]
   },
   "components": [{ "name": "beoremote-bluetoothd", "state": "absent" }]
 }
@@ -93,6 +93,9 @@ installed of the software that some of those features need.
 `players[].output`, so it has to be stored as opaque text and handed back unchanged. The list is
 sorted with the host default first and then by id, so a picker built on it does not reshuffle between
 polls.
+
+`outputs[].channels` is the maximum number of playback channels supported by that output. This number is read from the underlying hardware PCM's ALSA channel capability. The admin screen presents numbered channels
+from 1 through the reported count;
 
 `device_id` is generated once on the device and kept in `config.toml`. It is also the default
 Sendspin `client_id`, which matters: a zone's output configuration points at a `client_id`, so this is
@@ -184,6 +187,9 @@ route answers 404, which the client only logs.
       "client_id": "sonn-kitchen-pi-9e2f41a7",
       "name": "Kitchen",
       "output": "alsa:hw:CARD=DAC,DEV=0",
+      "output_channels": 8,
+      "output_type": "stereo",
+      "output_channel_routing": { "left": [1], "right": [2] },
       "enabled": true,
       "codecs": ["flac", "pcm"],
       "sample_rate": null,
@@ -243,13 +249,26 @@ Semantics the server should count on:
 - **`sendspin_url` absent or empty** — the device stays registered and keeps polling, playing
   nothing. This is the normal state of a freshly installed device, not an error.
 - **`players` is the whole list.** A player that disappears is stopped; one that appears is started.
-  Several players on one device is supported (one per sound card), which is how a Pi with two DACs
-  serves two rooms.
+  Up to `max_players` independent speakers can be configured, including multiple speakers on one
+  multichannel sound card.
+- **Physical output routing is separate from stream format.** `output_channels` is the selected
+  card's supported channel count; `channels` is the negotiated Sendspin stream format. A routed
+  player remains a stereo Sendspin stream. `output_type: "stereo"` maps its left and right sides to
+  the one-based `left` and `right` channel selections. `output_type: "mono"` downmixes both sides
+  equally onto `mono_channel`. A physical channel cannot be assigned to more than one speaker.
+  Every player sharing a multichannel output must have an explicit assignment. This is currently
+  supported for direct Linux ALSA `hw:`/`plughw:` outputs.
+- **Shared-output mixer.** Routed players share a managed `dmix` device at 48 kHz, 16-bit. This lets
+  separate players mix simultaneously on one card, but routed streams are converted to that common
+  format. The existing direct output path for ordinary stereo cards is unchanged. Card-wide ALSA
+  volume cannot isolate rooms, so routed players use software volume or a zone-specific hook. The
+  client maintains the generated definitions in a marked block in the service user's `~/.asoundrc`
+  and removes that block when no routed players remain.
 - **`enabled: false`** parks a player without removing it. The room stays configured, just silent.
-- **Reconnect vs. live.** `output`, `name`, `codecs`, `sample_rate`, `bit_depth`, `channels`,
-  `buffer_ms`, `required_lead_time_ms` and `sendspin_url` can only change by reconnecting that
-  player, and changing one does exactly that. `volume`, `muted` and `static_delay_ms` are applied to
-  the running player.
+- **Reconnect vs. live.** `output`, `output_channels`, `output_type`, `output_channel_routing`, `name`, `codecs`,
+  `sample_rate`, `bit_depth`, `channels`, `buffer_ms`, `required_lead_time_ms` and `sendspin_url`
+  can only change by reconnecting that player, and changing one does exactly that. `volume`, `muted`
+  and `static_delay_ms` are applied to the running player.
 - **`volume` is a seed, not a setpoint.** It is applied when a player starts and whenever the *value
   in this config changes*. It is not re-applied on every poll, because live volume arrives over
   Sendspin (`server/command` → `volume`/`mute`) from the same server: re-asserting a stale seed on

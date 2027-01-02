@@ -17,6 +17,8 @@ use crate::models::OutputDeviceInfo;
 use anyhow::Result;
 use cpal::traits::{DeviceTrait, HostTrait};
 use std::collections::BTreeSet;
+use std::ffi::CString;
+use std::ptr;
 use tracing::debug;
 
 /// Rates worth naming in a picker.
@@ -116,6 +118,9 @@ fn list_devices(direction: Direction) -> Vec<OutputDeviceInfo> {
                 continue;
             };
             let id = id.to_string();
+            if is_managed_route(&id) {
+                continue;
+            }
             if id.ends_with(NULL_DEVICE_SUFFIX) {
                 continue;
             }
@@ -168,6 +173,18 @@ fn list_devices(direction: Direction) -> Vec<OutputDeviceInfo> {
                 }
             }
 
+            if direction == Direction::Output {
+                if let Some(pcm) = physical_alsa_pcm(&id) {
+                    channels = alsa_output_channels(&pcm).unwrap_or_else(|| {
+                        debug!(
+                            "{}: could not query physical ALSA output channel count",
+                            id
+                        );
+                        0
+                    });
+                }
+            }
+
             let name = device
                 .description()
                 .map(|description| description.name().to_string())
@@ -190,6 +207,65 @@ fn list_devices(direction: Direction) -> Vec<OutputDeviceInfo> {
             .then_with(|| a.id.cmp(&b.id))
     });
     results
+}
+
+fn physical_alsa_pcm(id: &str) -> Option<String> {
+    let id = id.strip_prefix("alsa:").unwrap_or(id);
+    let hardware = id
+        .strip_prefix("plughw:")
+        .or_else(|| id.strip_prefix("hw:"))?;
+    Some(format!("hw:{hardware}"))
+}
+
+fn alsa_output_channels(pcm_name: &str) -> Option<u16> {
+    let name = CString::new(pcm_name).ok()?;
+    let mut pcm = ptr::null_mut();
+    let opened = unsafe {
+        alsa_sys::snd_pcm_open(
+            &mut pcm,
+            name.as_ptr(),
+            alsa_sys::SND_PCM_STREAM_PLAYBACK,
+            alsa_sys::SND_PCM_NONBLOCK,
+        )
+    };
+    if opened < 0 {
+        return None;
+    }
+
+    let mut params = ptr::null_mut();
+    let allocated = unsafe { alsa_sys::snd_pcm_hw_params_malloc(&mut params) };
+    if allocated < 0 {
+        unsafe {
+            alsa_sys::snd_pcm_close(pcm);
+        }
+        return None;
+    }
+
+    let mut channels = 0u32;
+    let result = unsafe {
+        let configured = alsa_sys::snd_pcm_hw_params_any(pcm, params);
+        if configured < 0 {
+            configured
+        } else {
+            alsa_sys::snd_pcm_hw_params_get_channels_max(params, &mut channels)
+        }
+    };
+    unsafe {
+        alsa_sys::snd_pcm_hw_params_free(params);
+        alsa_sys::snd_pcm_close(pcm);
+    }
+
+    if result < 0 || channels == 0 || channels > u32::from(u16::MAX) {
+        None
+    } else {
+        Some(channels as u16)
+    }
+}
+
+fn is_managed_route(id: &str) -> bool {
+    id.strip_prefix("alsa:")
+        .unwrap_or(id)
+        .starts_with("sonn_client_")
 }
 
 fn default_device_id(direction: Direction) -> Option<String> {
@@ -394,5 +470,25 @@ mod tests {
         ids.sort_by_key(|id| rank(id));
         assert_eq!(ids[0], "alsa:hw:CARD=DAC,DEV=0");
         assert_eq!(ids[1], "alsa:plughw:CARD=DAC,DEV=0");
+    }
+
+    #[test]
+    fn managed_channel_routes_are_not_reported_as_physical_outputs() {
+        assert!(is_managed_route("alsa:sonn_client_player_123"));
+        assert!(!is_managed_route("alsa:hw:CARD=USB,DEV=0"));
+        assert!(!is_managed_route("alsa:default"));
+    }
+
+    #[test]
+    fn physical_channel_probe_uses_the_underlying_hardware_pcm() {
+        assert_eq!(
+            physical_alsa_pcm("alsa:hw:CARD=USB,DEV=0").as_deref(),
+            Some("hw:CARD=USB,DEV=0")
+        );
+        assert_eq!(
+            physical_alsa_pcm("alsa:plughw:CARD=USB,DEV=0").as_deref(),
+            Some("hw:CARD=USB,DEV=0")
+        );
+        assert_eq!(physical_alsa_pcm("alsa:default"), None);
     }
 }

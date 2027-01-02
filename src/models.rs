@@ -20,6 +20,8 @@ use serde::{Deserialize, Serialize};
 pub struct OutputDeviceInfo {
     pub id: String,
     pub name: String,
+    /// Maximum supported playback/capture channels. Direct Linux ALSA outputs use the underlying
+    /// hardware PCM's reported capacity, not a plug layer's potentially expanded range.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channels: Option<u16>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -35,9 +37,9 @@ pub struct OutputDeviceInfo {
 pub struct ClientCapabilities {
     /// Codecs we will accept for the player role, best first.
     pub codecs: Vec<String>,
-    /// How many players (one per sound card) this device can run at once.
+    /// How many independently configured players this device can run at once.
     pub max_players: u8,
-    /// Named extras this build ships: `source`, `beoremote`, `components`.
+    /// Named extras this build ships: `source`, `beoremote`, `bluetooth`, `channel-routing`.
     pub features: Vec<String>,
 }
 
@@ -573,6 +575,15 @@ pub struct DesiredPlayer {
     /// `OutputDeviceInfo::id` to open. Absent/empty means the host default.
     #[serde(default)]
     pub output: Option<String>,
+    /// Maximum channel count the selected physical output reported to the server.
+    #[serde(default)]
+    pub output_channels: Option<u16>,
+    /// Physical output layout. Absent means stereo for existing configurations.
+    #[serde(default)]
+    pub output_type: Option<OutputType>,
+    /// Physical output channels receiving the player's stereo samples, or their mono downmix.
+    #[serde(default)]
+    pub output_channel_routing: Option<OutputChannelRouting>,
     /// False parks the player without unregistering it -- the room stays configured, just silent.
     #[serde(default)]
     pub enabled: Option<bool>,
@@ -622,6 +633,25 @@ pub struct DesiredPlayer {
     pub mixer_mapped: Option<bool>,
 }
 
+/// Physical output layout selected in the server's admin UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OutputType {
+    Mono,
+    Stereo,
+}
+
+/// One-based physical output channel assignments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct OutputChannelRouting {
+    #[serde(default)]
+    pub mono_channel: Option<u16>,
+    #[serde(default)]
+    pub left: Vec<u16>,
+    #[serde(default)]
+    pub right: Vec<u16>,
+}
+
 /// Where a player's volume is applied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VolumeControl {
@@ -639,6 +669,9 @@ impl DesiredPlayer {
             client_id: client_id.to_string(),
             name: None,
             output: None,
+            output_channels: None,
+            output_type: None,
+            output_channel_routing: None,
             enabled: None,
             codecs: None,
             sample_rate: None,
@@ -732,7 +765,7 @@ impl DesiredPlayer {
     /// effect after the next reboot is not.
     pub fn restart_key(&self, sendspin_url: &str) -> String {
         format!(
-            "{}|{}|{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+            "{}|{}|{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
             sendspin_url,
             self.client_id,
             self.name.as_deref().unwrap_or_default(),
@@ -741,6 +774,9 @@ impl DesiredPlayer {
             self.sample_rate,
             self.bit_depth,
             self.channels,
+            self.output_channels,
+            self.output_type,
+            self.output_channel_routing,
             self.buffer_ms,
             self.required_lead_time_ms,
             self.volume_control,
@@ -754,6 +790,22 @@ impl DesiredPlayer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deserializes_mono_output_routing_from_server_wire_fields() {
+        let player: DesiredPlayer = serde_json::from_str(
+            r#"{"client_id":"mono-room","output_type":"mono","output_channel_routing":{"mono_channel":4}}"#,
+        )
+        .expect("valid server player config");
+
+        assert_eq!(player.output_type, Some(OutputType::Mono));
+        assert_eq!(
+            player
+                .output_channel_routing
+                .and_then(|routing| routing.mono_channel),
+            Some(4)
+        );
+    }
 
     #[test]
     fn changing_where_the_volume_goes_rebuilds_the_player() {
@@ -793,5 +845,36 @@ mod tests {
             ..DesiredPlayer::named("speaker")
         };
         assert_eq!(seeded.restart_key(url), key);
+    }
+
+    #[test]
+    fn changing_physical_channel_routing_rebuilds_the_player() {
+        let url = "ws://server/sendspin";
+        let base = DesiredPlayer::named("speaker");
+        let key = base.restart_key(url);
+        for changed in [
+            DesiredPlayer {
+                output_channels: Some(8),
+                ..base.clone()
+            },
+            DesiredPlayer {
+                output_channel_routing: Some(OutputChannelRouting {
+                    mono_channel: None,
+                    left: vec![1, 3],
+                    right: vec![2, 4],
+                }),
+                ..base.clone()
+            },
+            DesiredPlayer {
+                output_type: Some(OutputType::Mono),
+                output_channel_routing: Some(OutputChannelRouting {
+                    mono_channel: Some(5),
+                    ..OutputChannelRouting::default()
+                }),
+                ..base.clone()
+            },
+        ] {
+            assert_ne!(changed.restart_key(url), key);
+        }
     }
 }

@@ -51,6 +51,7 @@ fn systemd_unit() -> String {
         "",
         "[Service]",
         "Type=simple",
+        "Environment=HOME=/root",
         &format!("ExecStartPre={}", crate::update::GUARD_PATH),
         &format!("ExecStart={} run", BINARY_PATH),
         "Nice=-5",
